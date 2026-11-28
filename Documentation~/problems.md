@@ -47,4 +47,6 @@ Jump to: [Tool does not run](#a-tool-does-not-run) · [Mesh Editor](#mesh-editor
 
 1. Click `Tools ▸ Bavi-Geometry ▸ Diagnostics ▸ Copy Version`.
 2. Click `Tools ▸ Bavi-Geometry ▸ Diagnostics ▸ Open Run Logs Folder` and attach the newest log for the tool you used.
-3. Open an issue on [GitHub Issues](https://github.com/Rappyr/Bavi-Geometry-Tools/issues) with what you did, expected, and saw.
+3. Open an issue on [GitHub Issues](https://github.com/Rappyr/Bavi-Geometry-Tools/issues/new/choose) with what you did, expected, and saw.
+
+Not sure it is a bug, or have a question? Ask in [Discussions](https://github.com/Rappyr/Bavi-Geometry-Tools/discussions).

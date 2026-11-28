@@ -1,0 +1,9 @@
+# The "New issue" page: questions go to Discussions, bugs use the form beside this file.
+blank_issues_enabled: false
+contact_links:
+  - name: Ask a question
+    url: https://github.com/Rappyr/Bavi-Geometry-Tools/discussions/categories/q-a
+    about: How to use a tool, which tool fits, or whether something is a bug. Answers stay findable for the next person.
+  - name: Documentation
+    url: https://rappyr.github.io/Bavi-Geometry-Tools/
+    about: Every tool explained with pictures and videos, and Problems and Fixes.

@@ -64,7 +64,7 @@ Unlike live deformers (such as Blender's Surface Deform), **Advanced Shape Trans
 - Better round-trip editing back to Blender (or porting tools to Blender).
 - Recalculating and editing vertex normals for large shape changes.
 
-Found a bug? Open an [issue](https://github.com/Rappyr/Bavi-Geometry-Tools/issues) with the output of `Tools ▸ Bavi-Geometry ▸ Diagnostics ▸ Copy Version` and the newest log from `Logs/Bavi-Geometry`. See [CHANGELOG.md](CHANGELOG.md) for release notes.
+Questions? Ask in [Discussions](https://github.com/Rappyr/Bavi-Geometry-Tools/discussions). Found a bug? Open an [issue](https://github.com/Rappyr/Bavi-Geometry-Tools/issues/new/choose) with the output of `Tools ▸ Bavi-Geometry ▸ Diagnostics ▸ Copy Version` and the newest log from `Logs/Bavi-Geometry`. See [CHANGELOG.md](CHANGELOG.md) for release notes.
 
 ## Where the DLL comes from
 

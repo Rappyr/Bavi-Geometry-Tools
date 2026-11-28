@@ -1,0 +1,49 @@
+name: Bug report
+description: A tool does something wrong, or shows an error.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting it. Not sure it is a bug? Ask in [Discussions](https://github.com/Rappyr/Bavi-Geometry-Tools/discussions/categories/q-a) first.
+        Please check [Problems and Fixes](https://rappyr.github.io/Bavi-Geometry-Tools/problems.html) too.
+  - type: textarea
+    id: version
+    attributes:
+      label: Version
+      description: In Unity, click Tools ▸ Bavi-Geometry ▸ Diagnostics ▸ Copy Version and paste it here.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: tool
+    attributes:
+      label: Tool
+      placeholder: Advanced Shape Transfer, Weight Transfer, Mesh Editor, …
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What you did
+      description: The steps, one per line, so it can be done again.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: Errors from the Console, and screenshots or a short video if you can.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Click Tools ▸ Bavi-Geometry ▸ Diagnostics ▸ Open Run Logs Folder and drag the newest log of that tool here.
