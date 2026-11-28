@@ -1,6 +1,6 @@
 # Documentation
 
-![Bavi-Geometry Tools: make clothing fit your VRChat avatar's body, right inside Unity](images/bavi-geometry-tools.png)
+![Bavi-Geometry Tools: copy your avatar's blendshapes and bone weights onto its outfits, and fix clipping, inside Unity](images/bavi-geometry-tools.png)
 
 Bavi-Geometry transfers blendshapes and bone weights onto clothing and lets you edit meshes directly in Unity's Scene view without overwriting your original model files.
 
