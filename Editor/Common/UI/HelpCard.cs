@@ -296,10 +296,31 @@ namespace BaviGeometry.Common
         {
             if (c == null || string.IsNullOrEmpty(c.DocPage)) return;
             var info = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(HelpCard).Assembly);
-            string url = DocsUrl(c.DocPage, info?.documentationUrl, info?.changelogUrl, info?.resolvedPath,
+            PackageUrls urls = ReadPackageUrls(info?.resolvedPath);
+            string url = DocsUrl(c.DocPage, urls?.documentationUrl ?? info?.documentationUrl, urls?.changelogUrl, info?.resolvedPath,
                 Application.internetReachability == NetworkReachability.NotReachable);
             if (url != null) Application.OpenURL(url);
             else Debug.Log("[Bavi-Geometry] The documentation page " + c.DocPage + " was not found.");
+        }
+
+        /// <summary>package.json's addresses, read from the file: Unity's PackageInfo left changelogUrl empty for a local package (2026-11-28).</summary>
+        [Serializable]
+        internal sealed class PackageUrls
+        {
+            public string documentationUrl;
+            public string changelogUrl;
+        }
+
+        /// <summary>The addresses in <paramref name="packageRoot"/>'s package.json, or null when it cannot be read.</summary>
+        internal static PackageUrls ReadPackageUrls(string packageRoot)
+        {
+            if (string.IsNullOrEmpty(packageRoot)) return null;
+            try
+            {
+                string file = System.IO.Path.Combine(packageRoot, "package.json");
+                return System.IO.File.Exists(file) ? JsonUtility.FromJson<PackageUrls>(System.IO.File.ReadAllText(file)) : null;
+            }
+            catch (Exception) { return null; }
         }
 
         const string DocsFolder = "Documentation~/";
