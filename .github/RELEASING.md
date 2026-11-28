@@ -18,6 +18,15 @@ source and comes back with the next export.
 | Documentation Website (`docs.yml`) | A push that changes `Documentation~/` or `.github/docs/` | Builds https://rappyr.github.io/Bavi-Geometry-Tools/ with MkDocs (`--strict`: a broken link stops it) and publishes it on GitHub Pages |
 | Build Release (`release.yml`) | By hand | The checks; `GeometrySolvers.dll` compiled on a Windows runner, loaded, its version compared with the source, attested; the VPM zip and `.unitypackage` with that DLL, the Blender add-on zip and `package.json`, attached to a release (a draft by default) |
 
+## Protections
+
+| What | Why |
+|---|---|
+| `main` cannot be force-pushed or deleted (ruleset "Protect main") | History stays as published; the export's ordinary pushes still work |
+| Release tags cannot be moved or deleted (ruleset "Protect release tags"), and published releases are immutable | A version VCC users install cannot be swapped afterwards. Test a release while it is a draft |
+| Every action is pinned to a commit, and the repository refuses unpinned ones | A moved tag upstream cannot change what runs here |
+| Dependabot (`dependabot.yml`) opens a pull request a month when a pinned action has a newer version | Updates are read before they run. This repository is exported: make the same change in the working source's `release/.github/workflows`, export, then close the pull request (merging it here alone would be undone by the next export) |
+
 ## Steps
 
 1. In the working source: bump `version` in `package.json`, add its section to `release/CHANGELOG.md`

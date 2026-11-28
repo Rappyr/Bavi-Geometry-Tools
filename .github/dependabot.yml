@@ -1,0 +1,11 @@
+# The workflows use actions pinned to exact commits (a moved tag cannot change what runs). Dependabot opens one pull
+# request a month when any of them has a newer version, so each update is read before it runs.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
