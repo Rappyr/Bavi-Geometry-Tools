@@ -4,7 +4,7 @@
 # source below changed without a new DLL (RELEASING.md, "A new DLL"). The hashes: .github/scripts/release_checks.py --source-hash
 version=2.0.2
 dll_sha256=322e32a44ad8f84f52418c6b03dab5cf3abd1043626f1e9e0dd4262fb680dff3
-source_sha256=fe0308fa5d6287b7f318c5cff7088313a6f7399ffef111ad3f7b639f5bc6f2ad
+source_sha256=71970c963db4b24d4a1ff157a14a30b682a81e561168c52cd82edee5c664be9a
 built_by=https://github.com/Rappyr/Bavi-Geometry-Tools/actions/runs/46157259091
 tested=whole suite, 4,196 tests, 0 failed (2026-11-28, for 2.1.1)
 first_released_in=2.1.1

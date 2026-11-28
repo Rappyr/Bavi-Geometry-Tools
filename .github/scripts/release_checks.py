@@ -193,8 +193,12 @@ def native_source_hash(root):
         full = os.path.join(base, top)
         if os.path.isfile(full):
             paths.append(top)
-        for d, _, names in os.walk(full):
+        for d, dirs, names in os.walk(full):
+            # A ".git" (a vendored library's leftover submodule pointer) is never in the repository: a checkout lacks it.
+            dirs[:] = [x for x in dirs if x != ".git"]
             for n in names:
+                if n == ".git":
+                    continue
                 paths.append(os.path.relpath(os.path.join(d, n), base).replace(os.sep, "/"))
     lines = "".join(f"{sha256_file(os.path.join(base, p))}  {p}\n" for p in sorted(paths))
     return hashlib.sha256(lines.encode("utf-8")).hexdigest()
