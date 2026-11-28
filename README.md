@@ -49,15 +49,32 @@ Unlike live deformers (such as Blender's Surface Deform), **Advanced Shape Trans
 
 ## Known limits
 
-- **No cross-body refitting or rigging:** Clothing must already fit the body at rest. Use Blender to refit outfits made for other bases.
-- **Weight Transfer sensitivity:** Always inspect loose or overlapping parts (breasts, pelvis, trouser legs) in the Viewer before applying. Keep **Lock** on **Hands and Fingers** (default) for gloves.
-- **Bone name matching:** Weight Transfer pairs bones by exact name. Rename mismatched clothing bones in the **Bones** card (⋮ ▸ **Give the Target Bone the Source's Name**) or on the armature.
-- **Single-layer measurement:** Advanced Shape Transfer measures each garment against the body, not other clothing layers. Fix multi-layer clipping afterward in the Mesh Editor.
-- **Separate outfits & duplicate shapes:** **Outfit as one mesh** seals seams within one group; fix gaps between separate outfits in the Mesh Editor. Avoid assigning the same shape name to the same mesh across multiple component groups.
-- **Smoothing & masks:** Smoothing can introduce clipping. In Weight Transfer, partial mask weights are treated as fully painted by Point Cloud Heat and **Smooth unmatched bones**.
-- **Export to Blender (experimental):** Mostly one-way (only slider presets return to Unity). Blendshapes export only their final frame without normal/tangent deltas.
-- **Vertex normals:** Mesh Editor preserves existing normals (large shape edits can look unevenly lit); **Recalculate normals** in transfers is off by default.
-- **Play Mode & generated files:** Entering Play Mode exits the Mesh Editor and discards unsaved edits. Old `.mesh` versions in `Bavi-Generated` must be cleaned up manually.
+**All tools**
+
+- **No cross-body refitting or rigging:** The tools work on clothing that already fits the body at rest. Use Blender to refit outfits made for other bases.
+- **Generated files pile up:** Every save (a transfer's **Apply**, a Mesh Editor save) writes a new `.mesh` version under `Bavi-Generated`. Old versions are kept so you can go back to them, and nothing deletes them for you: remove the ones you no longer use by hand.
+
+**Advanced Shape Transfer and Weight Transfer**
+
+- **Meshes processed separately:** **Outfit as one mesh** (on by default) processes an outfit's meshes together, so its layers and the seams between its meshes stay closed. Meshes processed separately (different outfits, or with it off) are each measured against the body only, not against each other: an outer layer can clip into an inner one, or a gap can open where they meet. Process them together, or fix it afterward in the Mesh Editor.
+- **Smoothing can cause clipping:** Smoothing evens out what each vertex takes from the body, which moves it away from the body's exact shape. Check **View: Clipping** in the Viewer and lower the smoothing, or limit it with a mask, where it clips.
+
+**Weight Transfer**
+
+- **Check before applying:** Loose or overlapping parts (breasts, pelvis, trouser legs) can take weights from the wrong part of the body. Inspect them in the Viewer with **Full range of motion** before applying. Keep **Lock** on **Hands and Fingers** (default) for gloves.
+- **Bone pairing:** The body's bones are paired with the outfit's by name. The **Bones** card finds an outfit bone with another name at the same place and renames it in one click (⋮ ▸ **Give the Target Bone the Source's Name**); a bone the outfit does not have gives its weights to the nearest parent bone it does have.
+- **Unmatched bones keep their weights:** Outfit bones the body does not have (PhysBone chains such as skirts, hair, coat tails) keep their original weights, unsmoothed by default, so their borders can look sharp. Turn on **Smooth unmatched bones** under **Smoothing ▸ Weight smoothing** to soften them.
+- **Point Cloud Heat (the older method):** Kept as a fallback; **Surface Projection** is preferred. It has its own issues with layers lying close together, and it treats partly painted mask weights as fully painted.
+
+**Mesh Editor**
+
+- **Mirroring needs a symmetric mesh:** With symmetry on, brushes, fills and edits reach each vertex's exact mirror partner. On a mesh that is not quite symmetric, a vertex with no exact partner only approximates it (the **Unpaired Points** setting: follow the mirror image, or stay still).
+- **Vertex normals:** Existing normals are preserved, so large shape edits can look unevenly lit. (In the transfers, **Recalculate normals** is off by default.)
+
+**Export to Blender (experimental)**
+
+- **A roundabout workflow:** Meant for carrying data from A to B: for example, import the modified result into Blender and transfer it onto the unaltered original mesh there, so nothing of the original FBX is lost. It stays experimental; a more direct way may come later.
+- **Mostly one-way:** Only slider presets come back to Unity, and blendshapes export only their final frame, without normal or tangent deltas.
 
 ## Plans
 
