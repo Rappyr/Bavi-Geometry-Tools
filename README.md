@@ -85,7 +85,7 @@ Questions? Ask in [Discussions](https://github.com/Rappyr/Bavi-Geometry-Tools/di
 
 ## Where the DLL comes from
 
-`GeometrySolvers.dll` in each release is compiled by GitHub Actions from the C++ source in [`NativePlugins~/`](NativePlugins~/README.md), in the release's own **Build Release** run, and GitHub signs a build attestation for it. To check a copy (for example `Plugins/x86_64/GeometrySolvers.dll` from the release zip), run `gh attestation verify GeometrySolvers.dll -R Rappyr/Bavi-Geometry-Tools`.
+`GeometrySolvers.dll` is compiled by GitHub Actions from the C++ source in [`NativePlugins~/`](NativePlugins~/README.md), once per change to that source, and GitHub signs a build attestation for it. Every release ships that same recorded build ([`NativePlugins~/DLL-BUILD.txt`](NativePlugins~/DLL-BUILD.txt)), checked against the source and the attestation. To check a copy (for example `Plugins/x86_64/GeometrySolvers.dll` from the release zip), run `gh attestation verify GeometrySolvers.dll -R Rappyr/Bavi-Geometry-Tools`.
 
 To compile it yourself, you need Windows 10/11 (64-bit), Visual Studio 2022 (*Desktop development with C++*), and CMake 3.15+. See [NativePlugins~/README.md](NativePlugins~/README.md).
 

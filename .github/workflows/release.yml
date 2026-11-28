@@ -2,12 +2,14 @@
 # version's CHANGELOG.md section. Assets: the VPM zip (what VCC installs), a .unitypackage, package.json, and the
 # Blender add-on as its own zip.
 #
-# GeometrySolvers.dll is compiled here, on a Windows runner, from NativePlugins~/GeometrySolvers, and that DLL is the
-# one in the zip and the .unitypackage (the committed DLL is replaced). GitHub signs a build attestation for it:
-#   gh attestation verify GeometrySolvers.dll -R Rappyr/Bavi-Geometry-Tools
+# GeometrySolvers.dll is NOT compiled here (the owner, 2026-11-28: "Keep the DLL the same consistent and reliable ...
+# unless we make changes to it"). The release ships the committed Plugins/x86_64/GeometrySolvers.dll, after checking it
+# is the DLL recorded in NativePlugins~/DLL-BUILD.txt, that the native source has not changed since it was built, and
+# that GitHub's attestation for it is valid (the Build DLL workflow made and signed it). A changed source stops the
+# release until a new DLL is built, tested and recorded (build-dll.yml; RELEASING.md, "A new DLL").
 #
 # Run it from the Actions tab (or: gh workflow run release.yml -R Rappyr/Bavi-Geometry-Tools). By default the release
-# is a draft: test its DLL, publish it, then rebuild the listing (gh workflow run build-listing.yml -R Rappyr/Bavi-Geometry-VPM).
+# is a draft: check it, publish it, then rebuild the listing (gh workflow run build-listing.yml -R Rappyr/Bavi-Geometry-VPM).
 # Adapted from vrchat-community/template-package, as in Rappyr/Bavi-MotionPatcher (here the repository is the package).
 name: Build Release
 
@@ -32,49 +34,20 @@ jobs:
       - name: Nothing sensitive, credits match
         run: python3 -I .github/scripts/release_checks.py
 
+  # The committed DLL is the recorded one (the checks above compare its hash and the source's with DLL-BUILD.txt), and
+  # GitHub's attestation from the Build DLL run that made it is valid.
   dll:
     needs: checks
-    runs-on: windows-2022
+    runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write
-      attestations: write
+      attestations: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-
-      - name: Build GeometrySolvers.dll
-        shell: pwsh
-        run: |
-          $build = Join-Path $env:RUNNER_TEMP "gs-build"   # outside the checkout: the checks below read every file in it
-          cmake -S "NativePlugins~/GeometrySolvers" -B $build -G "Visual Studio 17 2022" -A x64
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build $build --config Release --target GeometrySolvers --parallel
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Copy-Item (Join-Path $build "bin/Release/GeometrySolvers.dll") Plugins/x86_64/GeometrySolvers.dll -Force
-
-      # The DLL loads, and reports the version of the source it was built from (CMakeLists.txt's project() line).
-      - name: Load it and read its version
-        shell: pwsh
-        run: |
-          $expected = [regex]::Match((Get-Content -Raw "NativePlugins~/GeometrySolvers/CMakeLists.txt"), 'project\(GeometrySolvers VERSION ([0-9.]+)').Groups[1].Value
-          $actual = python -I -c "import ctypes; d = ctypes.CDLL(r'Plugins/x86_64/GeometrySolvers.dll'); f = d.GeometrySolvers_Version; f.restype = ctypes.c_char_p; print(f().decode())"
-          Write-Host "GeometrySolvers.dll $actual (source $expected)"
-          if ($actual -ne $expected) { Write-Error "The built DLL reports $actual, the source is $expected"; exit 1 }
-
-      # Also stops when the DLL names a folder of this runner (the build trims them with /d1trimfile).
-      - name: Nothing sensitive in the built DLL
-        run: python -I .github/scripts/release_checks.py
-
-      - name: Attest the DLL
-        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
-        with:
-          subject-path: Plugins/x86_64/GeometrySolvers.dll
-
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: GeometrySolvers.dll
-          path: Plugins/x86_64/GeometrySolvers.dll
-          if-no-files-found: error
+      - name: The attestation of the DLL that ships
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh attestation verify Plugins/x86_64/GeometrySolvers.dll --repo "${{ github.repository }}"
 
   package:
     needs: dll
@@ -89,12 +62,6 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: source
-
-      - name: The DLL built above
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: GeometrySolvers.dll
-          path: source/Plugins/x86_64
 
       - name: Get Version
         id: version
@@ -121,7 +88,7 @@ jobs:
           fi
           {
             echo ""
-            echo "GeometrySolvers.dll in this release was compiled from this tag's \`NativePlugins~/\` by this workflow; check a copy with \`gh attestation verify GeometrySolvers.dll -R ${{ github.repository }}\`."
+            echo "GeometrySolvers.dll in this release is the recorded build of this tag's \`NativePlugins~/\` (\`NativePlugins~/DLL-BUILD.txt\`, made by the Build DLL workflow); check a copy with \`gh attestation verify GeometrySolvers.dll -R ${{ github.repository }}\`."
           } >> notes.md
 
       # The repository is the package. NativePlugins~ (the DLL's C++ source, published here for the GPL and Eigen's

@@ -170,13 +170,77 @@ def check_credits(root):
     return problems
 
 
+DLL = os.path.join("Plugins", "x86_64", "GeometrySolvers.dll")
+NATIVE = os.path.join("NativePlugins~", "GeometrySolvers")
+RECORD = os.path.join("NativePlugins~", "DLL-BUILD.txt")
+
+
+def sha256_file(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def native_source_hash(root):
+    """One hash of what the DLL is built from: CMakeLists.txt, src/ and deps/ (file hashes and paths, sorted by path)."""
+    import hashlib
+    base = os.path.join(root, NATIVE)
+    paths = []
+    for top in ("CMakeLists.txt", "src", "deps"):
+        full = os.path.join(base, top)
+        if os.path.isfile(full):
+            paths.append(top)
+        for d, _, names in os.walk(full):
+            for n in names:
+                paths.append(os.path.relpath(os.path.join(d, n), base).replace(os.sep, "/"))
+    lines = "".join(f"{sha256_file(os.path.join(base, p))}  {p}\n" for p in sorted(paths))
+    return hashlib.sha256(lines.encode("utf-8")).hexdigest()
+
+
+def read_record(root):
+    record = {}
+    text = read_text(os.path.join(root, RECORD)) or ""
+    for line in text.splitlines():
+        if line.strip() and not line.startswith("#") and "=" in line:
+            k, v = line.split("=", 1)
+            record[k.strip()] = v.strip()
+    return record
+
+
+def check_dll_record(root):
+    """The DLL that ships is the recorded one: built once from this source, never rebuilt by a release (the owner,
+    2026-11-28: "Keep the DLL the same consistent and reliable ... unless we make changes to it")."""
+    if not os.path.isfile(os.path.join(root, RECORD)):
+        return [f"{RECORD}: missing (which DLL ships, and the source it was built from)"]
+    record = read_record(root)
+    problems = []
+    dll = os.path.join(root, DLL)
+    if not os.path.isfile(dll):
+        return [f"{DLL}: missing"]
+    if sha256_file(dll) != record.get("dll_sha256"):
+        problems.append(f"{DLL} is not the recorded DLL ({RECORD}): a DLL built anywhere but the Build DLL workflow, "
+                        "or a new one not yet recorded (RELEASING.md, 'A new DLL')")
+    if os.path.isdir(os.path.join(root, NATIVE)) and native_source_hash(root) != record.get("source_sha256"):
+        problems.append(f"{NATIVE}: the source changed since the recorded DLL was built; run Build DLL and record the new DLL")
+    return problems
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("root", nargs="?", default=DEFAULT_ROOT)
     ap.add_argument("--private-term", action="append", default=[])
+    ap.add_argument("--source-hash", action="store_true", help="print the native source hash and the DLL's sha256, and stop")
+    ap.add_argument("--new-dll", action="store_true", help="a DLL just built by Build DLL: not yet in the record, so not compared with it")
     a = ap.parse_args()
+    if a.source_hash:
+        print("source_sha256=" + native_source_hash(a.root))
+        print("dll_sha256=" + sha256_file(os.path.join(a.root, DLL)))
+        return 0
     terms = list(a.private_term) + [t for t in os.environ.get("BAVI_PRIVATE_TERMS", "").splitlines()]
-    problems = check_files(a.root, terms) + check_credits(a.root)
+    problems = check_files(a.root, terms) + check_credits(a.root) + ([] if a.new_dll else check_dll_record(a.root))
     if problems:
         print(f"Release checks: {len(problems)} problem(s)")
         for p in problems:

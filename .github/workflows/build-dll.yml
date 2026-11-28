@@ -1,0 +1,67 @@
+# Builds GeometrySolvers.dll from NativePlugins~/GeometrySolvers, ONLY when that source changed (the owner, 2026-11-28:
+# "Keep the DLL the same consistent and reliable ... unless we make changes to it"). A release never compiles: it ships
+# the DLL recorded in NativePlugins~/DLL-BUILD.txt. Run this by hand (gh workflow run build-dll.yml), then follow
+# RELEASING.md, "A new DLL": test the artifact in the working source, record its hashes, export.
+#
+# The DLL is built on a Windows runner, loaded and its version compared with the source, checked for runner folders,
+# and attested (gh attestation verify GeometrySolvers.dll -R Rappyr/Bavi-Geometry-Tools). The run's summary lists the
+# lines to put in DLL-BUILD.txt.
+name: Build DLL
+
+on:
+  workflow_dispatch:
+
+jobs:
+  dll:
+    runs-on: windows-2022
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Build GeometrySolvers.dll
+        shell: pwsh
+        run: |
+          $build = Join-Path $env:RUNNER_TEMP "gs-build"   # outside the checkout: the checks below read every file in it
+          cmake -S "NativePlugins~/GeometrySolvers" -B $build -G "Visual Studio 17 2022" -A x64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build $build --config Release --target GeometrySolvers --parallel
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item (Join-Path $build "bin/Release/GeometrySolvers.dll") Plugins/x86_64/GeometrySolvers.dll -Force
+
+      # The DLL loads, and reports the version of the source it was built from (CMakeLists.txt's project() line).
+      - name: Load it and read its version
+        shell: pwsh
+        run: |
+          $expected = [regex]::Match((Get-Content -Raw "NativePlugins~/GeometrySolvers/CMakeLists.txt"), 'project\(GeometrySolvers VERSION ([0-9.]+)').Groups[1].Value
+          $actual = python -I -c "import ctypes; d = ctypes.CDLL(r'Plugins/x86_64/GeometrySolvers.dll'); f = d.GeometrySolvers_Version; f.restype = ctypes.c_char_p; print(f().decode())"
+          Write-Host "GeometrySolvers.dll $actual (source $expected)"
+          if ($actual -ne $expected) { Write-Error "The built DLL reports $actual, the source is $expected"; exit 1 }
+          "version=$actual" | Out-File -Encoding ascii dll-version.txt
+
+      # Also stops when the DLL names a folder of this runner (the build trims them with /d1trimfile).
+      - name: Nothing sensitive in the built DLL
+        run: python -I .github/scripts/release_checks.py --new-dll
+
+      - name: Attest the DLL
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: Plugins/x86_64/GeometrySolvers.dll
+
+      - name: The lines for DLL-BUILD.txt
+        shell: pwsh
+        run: |
+          $lines = @(Get-Content dll-version.txt) + @(python -I .github/scripts/release_checks.py --source-hash) + "built_by=$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+          $lines | ForEach-Object { Write-Host $_ }
+          "### The lines for NativePlugins~/DLL-BUILD.txt" | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          '```' | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          $lines | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          '```' | Out-File -Append $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: GeometrySolvers.dll
+          path: Plugins/x86_64/GeometrySolvers.dll
+          if-no-files-found: error
