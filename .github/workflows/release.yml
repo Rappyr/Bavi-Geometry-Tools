@@ -1,0 +1,166 @@
+# Builds a release of the package, attached to a GitHub release tagged with package.json's version; its notes are that
+# version's CHANGELOG.md section. Assets: the VPM zip (what VCC installs), a .unitypackage, package.json, and the
+# Blender add-on as its own zip.
+#
+# GeometrySolvers.dll is compiled here, on a Windows runner, from NativePlugins~/GeometrySolvers, and that DLL is the
+# one in the zip and the .unitypackage (the committed DLL is replaced). GitHub signs a build attestation for it:
+#   gh attestation verify GeometrySolvers.dll -R Rappyr/Bavi-Geometry-Tools
+#
+# Run it from the Actions tab (or: gh workflow run release.yml -R Rappyr/Bavi-Geometry-Tools). By default the release
+# is a draft: test its DLL, publish it, then rebuild the listing (gh workflow run build-listing.yml -R Rappyr/Bavi-Geometry-VPM).
+# Adapted from vrchat-community/template-package, as in Rappyr/Bavi-MotionPatcher (here the repository is the package).
+name: Build Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: "Make the release a draft (publish it after testing its DLL)"
+        type: boolean
+        default: true
+
+env:
+  packageName: com.bavi.geometry
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Nothing sensitive, credits match
+        run: python3 -I .github/scripts/release_checks.py
+
+  dll:
+    needs: checks
+    runs-on: windows-2022
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build GeometrySolvers.dll
+        shell: pwsh
+        run: |
+          cmake -S "NativePlugins~/GeometrySolvers" -B build -G "Visual Studio 17 2022" -A x64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build --config Release --target GeometrySolvers --parallel
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item build/bin/Release/GeometrySolvers.dll Plugins/x86_64/GeometrySolvers.dll -Force
+
+      # The DLL loads, and reports the version of the source it was built from (CMakeLists.txt's project() line).
+      - name: Load it and read its version
+        shell: pwsh
+        run: |
+          $expected = [regex]::Match((Get-Content -Raw "NativePlugins~/GeometrySolvers/CMakeLists.txt"), 'project\(GeometrySolvers VERSION ([0-9.]+)').Groups[1].Value
+          $actual = python -I -c "import ctypes; d = ctypes.CDLL(r'Plugins/x86_64/GeometrySolvers.dll'); f = d.GeometrySolvers_Version; f.restype = ctypes.c_char_p; print(f().decode())"
+          Write-Host "GeometrySolvers.dll $actual (source $expected)"
+          if ($actual -ne $expected) { Write-Error "The built DLL reports $actual, the source is $expected"; exit 1 }
+
+      # Also stops when the DLL names a folder of this runner (the build trims them with /d1trimfile).
+      - name: Nothing sensitive in the built DLL
+        run: python -I .github/scripts/release_checks.py
+
+      - name: Attest the DLL
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: Plugins/x86_64/GeometrySolvers.dll
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GeometrySolvers.dll
+          path: Plugins/x86_64/GeometrySolvers.dll
+          if-no-files-found: error
+
+  package:
+    needs: dll
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      packagePath: Packages/com.bavi.geometry
+    steps:
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          path: source
+
+      - name: The DLL built above
+        uses: actions/download-artifact@v4
+        with:
+          name: GeometrySolvers.dll
+          path: source/Plugins/x86_64
+
+      - name: Get Version
+        id: version
+        run: echo "value=$(jq -r .version source/package.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Set Environment Variables
+        run: |
+          echo "zipFile=${{ env.packageName }}-${{ steps.version.outputs.value }}.zip" >> "$GITHUB_ENV"
+          echo "unityPackage=${{ env.packageName }}-${{ steps.version.outputs.value }}.unitypackage" >> "$GITHUB_ENV"
+          echo "blenderZip=bavi-blender-addon-${{ steps.version.outputs.value }}.zip" >> "$GITHUB_ENV"
+          echo "version=${{ steps.version.outputs.value }}" >> "$GITHUB_ENV"
+
+      # A release needs its changelog entry ("## [x.y.z] - date"); its section becomes the release notes.
+      - name: Release Notes From CHANGELOG
+        run: |
+          awk -v v="${{ env.version }}" '
+            $0 ~ "^## \\[" v "\\]" { found = 1; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' source/CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then echo "CHANGELOG.md has no entry for ${{ env.version }}"; exit 1; fi
+          if git -C source ls-remote --exit-code --tags origin "refs/tags/${{ env.version }}" > /dev/null; then
+            echo "Version ${{ env.version }} is already released: bump package.json's version first."; exit 1
+          fi
+          {
+            echo ""
+            echo "GeometrySolvers.dll in this release was compiled from this tag's \`NativePlugins~/\` by this workflow; check a copy with \`gh attestation verify GeometrySolvers.dll -R ${{ github.repository }}\`."
+          } >> notes.md
+
+      # The repository is the package. NativePlugins~ (the DLL's C++ source, published here for the GPL and Eigen's
+      # MPL-2.0) stays in the repository at the release's tag and is left out of the zip: users need only the DLL.
+      # The docs' videos stay in the repository too (the owner, 2026-11-24): the website plays them, and a VCC install
+      # should not carry 50 MB of video into every avatar project.
+      - name: Stage Package
+        run: |
+          mkdir -p "${{ env.packagePath }}"
+          rsync -a --exclude '.git' --exclude '.github' --exclude '.gitignore' --exclude '.gitattributes' \
+            --exclude 'NativePlugins~' --exclude 'Documentation~/videos' source/ "${{ env.packagePath }}/"
+
+      - name: Create Package Zip
+        working-directory: "${{ env.packagePath }}"
+        run: zip -r "${{ github.workspace }}/${{ env.zipFile }}" .
+
+      # The Blender add-on on its own: Blender's Install from Disk takes the zip as it is (the .py alone: anything else
+      # in it would land in the add-ons folder).
+      - name: Create Blender Add-on Zip
+        run: zip -j "${{ env.blenderZip }}" source/BlenderAddon/bavi_blender_import.py
+
+      - name: Track Package Meta Files
+        run: find "${{ env.packagePath }}/" -name \*.meta >> metaList
+
+      - name: Create UnityPackage
+        uses: pCYSl5EDgo/create-unitypackage@v1.2.3
+        with:
+          package-path: ${{ env.unityPackage }}
+          include-files: metaList
+
+      - name: Make Release
+        uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844
+        with:
+          files: |
+            ${{ env.zipFile }}
+            ${{ env.unityPackage }}
+            ${{ env.blenderZip }}
+            ${{ env.packagePath }}/package.json
+          tag_name: ${{ env.version }}
+          target_commitish: ${{ github.sha }}
+          name: Bavi-Geometry Tools ${{ env.version }}
+          body_path: notes.md
+          draft: ${{ inputs.draft }}

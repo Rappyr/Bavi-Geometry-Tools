@@ -1,0 +1,19 @@
+{
+    "name": "BaviGeometry.MeshEditor",
+    "rootNamespace": "BaviGeometry.MeshEditor",
+    "references": [
+        "BaviGeometry.Common",
+        "BaviGeometry.Shapes"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

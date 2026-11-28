@@ -1,0 +1,46 @@
+# Builds the documentation website from Documentation~/ and publishes it on GitHub Pages:
+# https://rappyr.github.io/Bavi-Geometry-Tools/  (the Unity package's Documentation… buttons open its pages).
+# --strict stops on a broken link between pages. The repository's Pages source must be "GitHub Actions".
+name: Documentation Website
+
+on:
+  push:
+    branches: [main]
+    paths: ["Documentation~/**", ".github/docs/**", ".github/workflows/docs.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install MkDocs
+        run: pip install "mkdocs==1.6.1" "mkdocs-material==9.5.49"
+      - name: Build
+        run: mkdocs build --strict -f .github/docs/mkdocs.yml
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,2 @@
+# The documentation website built locally (mkdocs build -f .github/docs/mkdocs.yml); GitHub builds its own.
+site/

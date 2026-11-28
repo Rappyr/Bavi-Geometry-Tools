@@ -1,0 +1,911 @@
+// The first way's clipping measure on the graphics card (2026-11-19, ClippingGpu.cs): for each point and the body bone it
+// follows, the signed distance to the body (below zero: inside), by the same steps, rules and tie-breaks as
+// ClippingBody.Measure on the CPU, so the two can be compared point for point:
+//   1. the whole body's closest point; it answers for the point's own part when it lies in that part, within 10 cm and off
+//      the part's edge;
+//   2. else the own part at level 1, level 2 (when the closest point is on the part's edge), the whole body;
+//   3. outside: another part whose box holds the point, within 5 cm, off that part's edge, the deepest;
+//   4. still outside: the whole body's closest point, if it says inside.
+// The sign is the side of the face, edge or corner normal the closest point lies on (angle-weighted at a corner); a closest
+// point on the body's border (an edge with one face) is outside.
+// Kernels: FaceNormals (per body triangle), VertexNormals (per body vertex), Measure (per point).
+
+#pragma kernel FaceNormals
+#pragma kernel VertexNormals
+#pragma kernel Measure
+#pragma kernel LeafPositions
+#pragma kernel RefitLevel
+#pragma kernel Skin
+#pragma kernel BitBoxes
+#pragma kernel OtherBoxes
+#pragma kernel SceneLeafPositions
+#pragma kernel Fronts
+#pragma kernel Seen
+
+#define FLT_MAX 3.402823466e+38
+#define STACK 20   // entries a search's stack holds: the tree's depth + 2 at most (ClippingGpu refuses a deeper tree)
+#define GROUP 64
+// The search's stack in group memory (2026-11-19): as a local array it was 512 bytes a thread the card kept in slow memory.
+groupshared uint2 gsStack[GROUP * STACK];
+
+// A node holds its children's boxes (2026-11-19: one read a step instead of three). Inner: a, b the children; leaf:
+// a = -1 - first slot, b = the count, the boxes unused. The root's box is _RootBox.
+struct Node { float3 loA; int a; float3 hiA; int b; float3 loB; int pad0; float3 hiB; int pad1; };
+struct Box { float3 lo; int pad0; float3 hi; int pad1; };
+struct Other { float3 lo; int bone; float3 hi; int pad; };
+
+StructuredBuffer<float3> _BodyPos;
+StructuredBuffer<int3> _Tris;
+StructuredBuffer<int3> _TriBones;      // each corner's bone as a part bit (-1: none)
+StructuredBuffer<int2> _EdgePairs;     // per triangle and zero barycentric (0: edge b-c, 1: a-c, 2: a-b): the edge's two faces (-1: border)
+StructuredBuffer<uint> _VFOffset;      // each body vertex's faces: _VFList[_VFOffset[v] .. _VFOffset[v + 1]]
+StructuredBuffer<uint> _VFList;
+StructuredBuffer<uint> _Border;        // 1: the vertex is on the body's border
+// Each buffer a kernel only reads is declared read-only, its writer's name ending in Out (2026-11-19: D3D11.0 lets a kernel
+// write to 8 buffers; Measure read five through writable names, and a ninth made Unity skip it, every answer 0).
+StructuredBuffer<Node> _Nodes;
+RWStructuredBuffer<Node> _NodesOut;     // RefitLevel
+StructuredBuffer<Box> _RootBox;
+RWStructuredBuffer<Box> _RootBoxOut;
+StructuredBuffer<float3> _LeafPos;      // each leaf slot's triangle's three corners, in leaf order
+RWStructuredBuffer<float3> _LeafPosOut; // LeafPositions
+StructuredBuffer<int2> _Parent;        // each node's parent and which child it is (0: a, 1: b); the root: -1
+StructuredBuffer<uint> _LevelNodes;    // the nodes by depth, deepest first: RefitLevel takes _LevelStart .. + _LevelCount
+// Posing (Skin): each welded vertex's shaped position (mesh space), four bones (matrix numbers, -1: none) and weights, and
+// the matrix of a vertex with no weight; the matrices as three rows each.
+StructuredBuffer<float3> _SkinBase;
+StructuredBuffer<int4> _SkinBones;
+StructuredBuffer<float4> _SkinWeights;
+StructuredBuffer<int> _SkinFallback;
+StructuredBuffer<float4> _Mats;
+RWStructuredBuffer<float3> _SkinOut;
+// The other parts' boxes (BitBoxes, OtherBoxes): each part bit's vertices, each other part's bits.
+StructuredBuffer<uint> _BitVOffset;
+StructuredBuffer<uint> _BitVList;
+RWStructuredBuffer<Box> _BitBox;        // BitBoxes
+StructuredBuffer<Box> _BitBoxIn;
+StructuredBuffer<uint> _OtherBitOffset;
+StructuredBuffer<uint> _OtherBitList;
+RWStructuredBuffer<Other> _OthersOut;
+// The points found inside, for reading back only those (Measure with _Compact): a count, then (point, signed) pairs.
+RWStructuredBuffer<uint> _HitCount;
+RWStructuredBuffer<float4> _Hits;       // (point, signed, why left out: 0 counted, 1 matching pose, 2 front faces, 3 cannot be seen, 0)
+RWStructuredBuffer<float4> _HitNormal;  // each hit's way out (the normal its sign was taken from)
+StructuredBuffer<uint> _NodeMask;      // per node, _W words: the part bits of its triangles' corners
+StructuredBuffer<int> _LeafTris;
+StructuredBuffer<uint> _SetMask;       // per body bone and level (1, 2), _W words: the part bits of its part
+StructuredBuffer<uint> _SetWhole;      // per body bone and level: 1 when the part has no triangle (the whole body answers)
+StructuredBuffer<Other> _Others;       // the other parts a point is asked of: each bone's level-1 part and its box now
+StructuredBuffer<float3> _FaceN;
+StructuredBuffer<float3> _Angles;
+StructuredBuffer<float3> _VertN;
+RWStructuredBuffer<float3> _FaceNOut;   // FaceNormals
+RWStructuredBuffer<float3> _AnglesOut;
+RWStructuredBuffer<float3> _VertNOut;   // VertexNormals
+StructuredBuffer<float3> _Points;
+StructuredBuffer<int> _PointBone;
+StructuredBuffer<uint> _Order;         // the points in the order the threads take them (near points together), when _Ordered
+RWStructuredBuffer<float> _Signed;
+RWStructuredBuffer<int> _LastTri;      // each point's closest body triangle the last time it was measured (-1: none), when _UseHint
+
+uint _TriCount, _VertCount, _PointCount, _W, _BoneCount, _OthersCount;
+uint _Stages, _Ordered, _LeafSlots, _LevelStart, _LevelCount, _SkinCount, _BitCount, _Compact, _HitCapacity, _UseHint;   // profiling: 1 the whole body only, 2 without the other parts, 3 the number of other parts searched, 4 no search, else all
+float _Below, _OwnReach, _OtherReach, _OnEdge;
+uint _First, _MeasureEnd;
+// Points inside faces (2026-11-19, step 2 of the route; ⋮ Count Clipping Inside Faces): after the _RealPoints vertices, each a
+// face's point, made from its face's corners where it is used (nothing kept per point but its distance); measured only when
+// the corners are all outside and the face is large enough for its middle to reach the body (_Gate: the covering radius).
+uint _RealPoints, _Gate, _FaceCount;
+StructuredBuffer<int3> _PtTris;          // the meshes' triangles, as points
+StructuredBuffer<uint> _FaceStart;         // per face of _PtTris (and one more): its first point among the faces' points
+RWStructuredBuffer<float> _WholeDist;      // each vertex's distance to the whole body (0 when its closest point is on the border)   // the block of the ordered points a measure takes (2026-11-19: the generated weights' alone when the Current ones are kept)
+uint _UseStill, _UseFront, _HitsMax, _SceneSlots;
+float _StillTolerance, _OneSided;
+
+float3 Unit(float3 v)
+{
+    float m = length(v);
+    return m > 1e-30 ? v / m : float3(0, 0, 0);
+}
+
+// As Unity's Vector3.Angle, in radians.
+float Angle(float3 a, float3 b)
+{
+    float d = sqrt(dot(a, a) * dot(b, b));
+    if (d < 1e-15) return 0;
+    return acos(clamp(dot(a, b) / d, -1.0, 1.0));
+}
+
+// A face's point s: its face (the last whose first point is at or before s; a face with none never is) and its weights on
+// the face's corners, as ClippingGpu.SetFacePoints counts them: rows u = 1, 2, …, in each v = 1, 2, … while u + v < m.
+uint FaceOf(uint s)
+{
+    uint lo = 0, hi = _FaceCount;
+    [loop] while (hi - lo > 1)
+    {
+        uint mid = (lo + hi) >> 1;
+        if (_FaceStart[mid] <= s) lo = mid;
+        else hi = mid;
+    }
+    return lo;
+}
+
+float3 FacePoint(uint s, out uint3 c, out float3 w)
+{
+    uint f = FaceOf(s);
+    c = (uint3)_PtTris[f];
+    uint n = _FaceStart[f + 1] - _FaceStart[f];
+    uint m = (uint)round((3.0 + sqrt(1.0 + 8.0 * n)) * 0.5);   // n = (m − 1)(m − 2) / 2
+    uint j = s - _FaceStart[f];
+    uint u = 1;
+    [loop] while (u + 1 < m && j >= m - 1 - u) { j -= m - 1 - u; u++; }
+    uint v = 1 + j;
+    w = float3(u, v, m - u - v) / (float)m;
+    return w.x * _Points[c.x] + w.y * _Points[c.y] + w.z * _Points[c.z];
+}
+
+uint NearestCorner(uint3 c, float3 w)
+{
+    return w.x >= w.y && w.x >= w.z ? c.x : w.y >= w.z ? c.y : c.z;
+}
+
+[numthreads(64, 1, 1)]
+void FaceNormals(uint3 id : SV_DispatchThreadID)
+{
+    uint t = id.x;
+    if (t >= _TriCount) return;
+    int3 tri = _Tris[t];
+    float3 p0 = _BodyPos[tri.x], p1 = _BodyPos[tri.y], p2 = _BodyPos[tri.z];
+    _FaceNOut[t] = Unit(cross(p1 - p0, p2 - p0));
+    _AnglesOut[t] = float3(Angle(p1 - p0, p2 - p0), Angle(p2 - p1, p0 - p1), Angle(p0 - p2, p1 - p2));
+}
+
+[numthreads(64, 1, 1)]
+void VertexNormals(uint3 id : SV_DispatchThreadID)
+{
+    uint v = id.x;
+    if (v >= _VertCount) return;
+    float3 sum = 0;
+    for (uint i = _VFOffset[v]; i < _VFOffset[v + 1]; i++)
+    {
+        uint f = _VFList[i];
+        int3 tri = _Tris[f];
+        float3 a = _Angles[f];
+        float angle = (uint)tri.x == v ? a.x : (uint)tri.y == v ? a.y : a.z;
+        sum += _FaceN[f] * angle;
+    }
+    _VertNOut[v] = Unit(sum);
+}
+
+// ── The tree, each moment ──
+
+[numthreads(64, 1, 1)]
+void LeafPositions(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    if (i >= _LeafSlots) return;
+    int3 tri = _Tris[_LeafTris[i]];
+    _LeafPosOut[i * 3] = _BodyPos[tri.x];
+    _LeafPosOut[i * 3 + 1] = _BodyPos[tri.y];
+    _LeafPosOut[i * 3 + 2] = _BodyPos[tri.z];
+}
+
+// One depth of the tree, deepest first: each node's box from its triangles or its children's boxes, written into its
+// parent (or the root's box).
+[numthreads(64, 1, 1)]
+void RefitLevel(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= _LevelCount) return;
+    uint n = _LevelNodes[_LevelStart + id.x];
+    Node node = _NodesOut[n];
+    float3 lo, hi;
+    if (node.a < 0)
+    {
+        uint first = (uint)(-1 - node.a);
+        lo = _LeafPos[first * 3];
+        hi = lo;
+        for (uint i = first * 3; i < (first + (uint)node.b) * 3; i++)
+        {
+            lo = min(lo, _LeafPos[i]);
+            hi = max(hi, _LeafPos[i]);
+        }
+    }
+    else
+    {
+        lo = min(node.loA, node.loB);
+        hi = max(node.hiA, node.hiB);
+    }
+    int2 up = _Parent[n];
+    if (up.x < 0)
+    {
+        Box b; b.lo = lo; b.hi = hi; b.pad0 = 0; b.pad1 = 0;
+        _RootBoxOut[(uint)up.y] = b;   // a root's parent entry names its tree's slot (the occluders hold two trees)
+    }
+    else if (up.y == 0) { _NodesOut[up.x].loA = lo; _NodesOut[up.x].hiA = hi; }
+    else { _NodesOut[up.x].loB = lo; _NodesOut[up.x].hiB = hi; }
+}
+
+// ── Posing, each moment (as SkeletonCopy.BakeQuick: the weighted matrices over the weights' sum) ──
+
+float3 MulPoint(int m, float3 p)
+{
+    float4 r0 = _Mats[m * 3], r1 = _Mats[m * 3 + 1], r2 = _Mats[m * 3 + 2];
+    return float3(dot(r0.xyz, p) + r0.w, dot(r1.xyz, p) + r1.w, dot(r2.xyz, p) + r2.w);
+}
+
+[numthreads(64, 1, 1)]
+void Skin(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    if (i >= _SkinCount) return;
+    float3 p = _SkinBase[i];
+    int4 b = _SkinBones[i];
+    float4 w = _SkinWeights[i];
+    float3 sum = 0;
+    float total = 0;
+    if (w.x > 0 && b.x >= 0) { sum += w.x * MulPoint(b.x, p); total += w.x; }
+    if (w.y > 0 && b.y >= 0) { sum += w.y * MulPoint(b.y, p); total += w.y; }
+    if (w.z > 0 && b.z >= 0) { sum += w.z * MulPoint(b.z, p); total += w.z; }
+    if (w.w > 0 && b.w >= 0) { sum += w.w * MulPoint(b.w, p); total += w.w; }
+    _SkinOut[i] = total > 0 ? sum / total : MulPoint(_SkinFallback[i], p);
+}
+
+// Each part bit's box: its vertices (the corners of the triangles with a corner of that bone).
+[numthreads(64, 1, 1)]
+void BitBoxes(uint3 id : SV_DispatchThreadID)
+{
+    uint bit = id.x;
+    if (bit >= _BitCount) return;
+    float3 lo = FLT_MAX, hi = -FLT_MAX;
+    for (uint i = _BitVOffset[bit]; i < _BitVOffset[bit + 1]; i++)
+    {
+        float3 q = _BodyPos[_BitVList[i]];
+        lo = min(lo, q);
+        hi = max(hi, q);
+    }
+    Box b; b.lo = lo; b.hi = hi; b.pad0 = 0; b.pad1 = 0;
+    _BitBox[bit] = b;
+}
+
+// Each other part's box: its bits' boxes (ClippingBody.BoxOf).
+[numthreads(64, 1, 1)]
+void OtherBoxes(uint3 id : SV_DispatchThreadID)
+{
+    uint o = id.x;
+    if (o >= _OthersCount) return;
+    float3 lo = FLT_MAX, hi = -FLT_MAX;
+    for (uint i = _OtherBitOffset[o]; i < _OtherBitOffset[o + 1]; i++)
+    {
+        Box b = _BitBoxIn[_OtherBitList[i]];
+        lo = min(lo, b.lo);
+        hi = max(hi, b.hi);
+    }
+    _OthersOut[o].lo = lo;
+    _OthersOut[o].hi = hi;
+}
+
+// ── The filters on the card (2026-11-19, the owner: back faces and what can be seen, as the CPU's ClippingCheck.Run) ──
+
+StructuredBuffer<float> _Still;          // each point's signed distance in the matching pose
+StructuredBuffer<uint> _PtVFOffset;      // each point's triangles: _PtVFList[_PtVFOffset[i] .. _PtVFOffset[i + 1]]
+StructuredBuffer<uint> _PtVFList;
+StructuredBuffer<uint> _PtScene;         // the occluders a point's skin is looked at through: 0 the Current weights', 1 the generated
+StructuredBuffer<int3> _SceneTris;       // the occluders' triangles: a corner under _VertCount is a body vertex, else a point after it
+StructuredBuffer<int> _SceneLeafTris;
+StructuredBuffer<Node> _SceneNodes;      // both occluders' trees, one after the other
+StructuredBuffer<Box> _SceneRoot;        // each tree's root box
+StructuredBuffer<uint> _SceneRootNode;   // each tree's root node
+StructuredBuffer<float3> _SceneLeafPos;
+StructuredBuffer<float4> _SeenFrom;      // the 64 directions round the sphere (ClippingCheck's)
+RWStructuredBuffer<float4> _HitsOut;     // Fronts and Seen write the flag into the hits
+
+// Each occluders' leaf slot's corners, from the body or the points.
+[numthreads(64, 1, 1)]
+void SceneLeafPositions(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    if (i >= _SceneSlots) return;
+    int3 tri = _SceneTris[_SceneLeafTris[i]];
+    _LeafPosOut[i * 3] = (uint)tri.x < _VertCount ? _BodyPos[tri.x] : _Points[tri.x - _VertCount];
+    _LeafPosOut[i * 3 + 1] = (uint)tri.y < _VertCount ? _BodyPos[tri.y] : _Points[tri.y - _VertCount];
+    _LeafPosOut[i * 3 + 2] = (uint)tri.z < _VertCount ? _BodyPos[tri.z] : _Points[tri.z - _VertCount];
+}
+
+// Moller-Trumbore, as BVHTree.RayTriangleIntersect: t along the ray, false when it misses or runs along the triangle.
+bool RayTriangle(float3 o, float3 d, float3 v0, float3 v1, float3 v2, out float t)
+{
+    t = 0;
+    float3 e1 = v1 - v0, e2 = v2 - v0;
+    float3 h = cross(d, e2);
+    float a = dot(e1, h);
+    bool hit = !(a > -1e-7 && a < 1e-7);
+    if (hit)
+    {
+        float f = 1.0 / a;
+        float3 sv = o - v0;
+        float u = f * dot(sv, h);
+        float3 q = cross(sv, e1);
+        float v = f * dot(d, q);
+        hit = u >= 0 && u <= 1 && v >= 0 && u + v <= 1;
+        t = f * dot(e2, q);
+    }
+    return hit;
+}
+
+float NonZero(float x) { return abs(x) < 1e-12 ? (x < 0 ? -1e-12 : 1e-12) : x; }
+
+// The slab test (BVHTree.HitsBox): the ray meets the box before 'before'.
+bool HitsBox(float3 lo, float3 hi, float3 o, float3 inv, float before)
+{
+    float3 t1 = (lo - o) * inv, t2 = (hi - o) * inv;
+    float3 tn = min(t1, t2), tf = max(t1, t2);
+    float nearT = max(max(tn.x, tn.y), tn.z), farT = min(min(tf.x, tf.y), tf.z);
+    return farT >= max(nearT, 0) && nearT < before;
+}
+
+// The first body triangle along a ray (ClippingBody.RayDistance's search: the nearest hit past 0), FLT_MAX when none.
+float BodyRay(float3 o, float3 d, uint lane)
+{
+    uint at = lane * STACK;
+    float3 inv = float3(1.0 / NonZero(d.x), 1.0 / NonZero(d.y), 1.0 / NonZero(d.z));
+    float best = FLT_MAX;
+    uint sp = 0;
+    bool rootIn = HitsBox(_RootBox[0].lo, _RootBox[0].hi, o, inv, best);
+    if (rootIn) { gsStack[at] = uint2(0, 0); sp = 1; }
+    [loop] while (sp > 0)
+    {
+        sp--;
+        uint n = gsStack[at + sp].x;
+        Node node = _Nodes[n];
+        if (node.a < 0)
+        {
+            uint first = (uint)(-1 - node.a);
+            [loop] for (uint i = first; i < first + (uint)node.b; i++)
+            {
+                float t;
+                if (RayTriangle(o, d, _LeafPos[i * 3], _LeafPos[i * 3 + 1], _LeafPos[i * 3 + 2], t) && t > 0 && t < best) best = t;
+            }
+            continue;
+        }
+        bool inA = HitsBox(node.loA, node.hiA, o, inv, best), inB = HitsBox(node.loB, node.hiB, o, inv, best);
+        uint top = min(sp, STACK - 2);
+        if (inB) { gsStack[at + top] = uint2((uint)node.b, 0); top++; }
+        if (inA) { gsStack[at + top] = uint2((uint)node.a, 0); top++; }
+        sp = top;
+    }
+    return best;
+}
+
+// As ClippingBody.RayDistance: a ray that meets nothing is tried again tilted half a degree two ways (the ray test is not
+// watertight along an edge).
+float RayDistance(float3 o, float3 d, uint lane)
+{
+    float best = BodyRay(o, d, lane);
+    if (best >= FLT_MAX)
+    {
+        float3 side = normalize(cross(d, abs(d.y) < 0.9 ? float3(0, 1, 0) : float3(1, 0, 0)));
+        float3 other = cross(d, side);
+        [loop] for (uint k = 0; k < 2; k++)
+            best = min(best, BodyRay(o, normalize(d + (k == 0 ? side : other) * 0.01), lane));
+    }
+    return best;
+}
+
+// Count Only Clipping Through Back Faces and Leave Out Clipping of the Matching Pose, on the points inside (ClippingCheck.Run's
+// order: the matching pose first, then the front: CameInThroughTheFront).
+[numthreads(GROUP, 1, 1)]
+void Fronts(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
+{
+    uint k = id.x;
+    if (k >= min(_HitCount[0], _HitsMax)) return;
+    float4 hit = _HitsOut[k];
+    uint i = asuint(hit.x);
+    float s = hit.y;
+    float flag = 0;
+    if (_UseStill != 0 && _Still[i] - s < _StillTolerance) flag = 1;
+    else if (_UseFront != 0 && i >= _RealPoints)
+    {
+        // A face's point: its face's front, always one-sided.
+        uint3 c;
+        float3 w;
+        float3 p = FacePoint(i - _RealPoints, c, w);
+        float3 front = normalize(cross(_Points[c.y] - _Points[c.x], _Points[c.z] - _Points[c.x]));
+        if (RayDistance(p, -front, lane) < RayDistance(p, front, lane)) flag = 2;
+    }
+    else if (_UseFront != 0)
+    {
+        float3 p = _Points[i];
+        float3 sum = 0;
+        float weights = 0;
+        for (uint j = _PtVFOffset[i]; j < _PtVFOffset[i + 1]; j++)
+        {
+            int3 tri = _PtTris[_PtVFList[j]];
+            if (tri.x == tri.y || tri.y == tri.z || tri.x == tri.z) continue;
+            float3 a = _Points[tri.x], b = _Points[tri.y], c = _Points[tri.z];
+            float3 face = cross(b - a, c - a);
+            float len = length(face);
+            if (len <= 1e-30) continue;
+            face /= len;
+            uint ui = i;
+            float3 e1 = (uint)tri.x == ui ? b - a : (uint)tri.y == ui ? c - b : a - c;
+            float3 e2 = (uint)tri.x == ui ? c - a : (uint)tri.y == ui ? a - b : b - c;
+            float angle = Angle(e1, e2);
+            sum += face * angle;
+            weights += angle;
+        }
+        float m = length(sum);
+        if (weights > 0 && m / weights >= _OneSided)
+        {
+            float3 front = sum / m;
+            if (RayDistance(p, -front, lane) < RayDistance(p, front, lane)) flag = 2;
+        }
+    }
+    hit.z = flag;
+    _HitsOut[k] = hit;
+}
+
+// Count Only Clipping That Can Be Seen (ClippingCheck.CanBeSeen): from the skin over a point still counted, of the 64
+// directions within about 78 degrees of the skin's normal, at least 2 meet nothing among the body and the meshes shown.
+[numthreads(GROUP, 1, 1)]
+void Seen(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
+{
+    uint k = id.x;
+    if (k >= min(_HitCount[0], _HitsMax)) return;
+    float4 hit = _HitsOut[k];
+    if (hit.z != 0) return;
+    uint i = asuint(hit.x);
+    float3 n = _HitNormal[k].xyz;
+    if (dot(n, n) < 0.25) return;   // no normal: counted as seen
+    float3 p;
+    uint sceneAt = i;
+    if (i >= _RealPoints)
+    {
+        uint3 c;
+        float3 w;
+        p = FacePoint(i - _RealPoints, c, w);
+        sceneAt = c.x;   // its face's occluders
+    }
+    else p = _Points[i];
+    float3 skin = p + n * -hit.y;
+    float3 o = skin + n * 1e-4;
+    uint scene = _PtScene[sceneAt];
+    uint root = _SceneRootNode[scene];
+    uint at = lane * STACK;
+    uint seen = 0;
+    [loop] for (uint dir = 0; dir < 64 && seen < 2; dir++)
+    {
+        float3 d = _SeenFrom[dir].xyz;
+        if (dot(d, n) < 0.2) continue;
+        float3 inv = float3(1.0 / NonZero(d.x), 1.0 / NonZero(d.y), 1.0 / NonZero(d.z));
+        bool blocked = false;
+        uint sp = 0;
+        if (HitsBox(_SceneRoot[scene].lo, _SceneRoot[scene].hi, o, inv, FLT_MAX)) { gsStack[at] = uint2(root, 0); sp = 1; }
+        [loop] while (sp > 0 && !blocked)
+        {
+            sp--;
+            Node node = _SceneNodes[gsStack[at + sp].x];
+            if (node.a < 0)
+            {
+                uint first = (uint)(-1 - node.a);
+                [loop] for (uint j = first; j < first + (uint)node.b && !blocked; j++)
+                {
+                    float t;
+                    blocked = RayTriangle(o, d, _SceneLeafPos[j * 3], _SceneLeafPos[j * 3 + 1], _SceneLeafPos[j * 3 + 2], t) && t > 0;
+                }
+                continue;
+            }
+            uint top = min(sp, STACK - 2);
+            if (HitsBox(node.loB, node.hiB, o, inv, FLT_MAX)) { gsStack[at + top] = uint2((uint)node.b, 0); top++; }
+            if (HitsBox(node.loA, node.hiA, o, inv, FLT_MAX)) { gsStack[at + top] = uint2((uint)node.a, 0); top++; }
+            sp = top;
+        }
+        if (!blocked) seen++;
+    }
+    if (seen < 2)
+    {
+        hit.z = 3;
+        _HitsOut[k] = hit;
+    }
+}
+
+// ── Parts ──
+// Every function below returns once, at its end: the compiler's optimizer crashed on early returns inside the inlined
+// loops (fxc /O1 and up, 2026-11-19; it compiled with /Od).
+
+bool HasBit(uint set, int bit)
+{
+    bool r = false;
+    if (bit >= 0) r = ((_SetMask[set + ((uint)bit >> 5)] >> ((uint)bit & 31)) & 1) != 0;
+    return r;
+}
+
+bool InSet(int t, uint set)
+{
+    int3 cb = _TriBones[t];
+    bool r = HasBit(set, cb.x) || HasBit(set, cb.y) || HasBit(set, cb.z);
+    return r;
+}
+
+bool NodeHolds(uint n, uint set)
+{
+    bool r = false;
+    [loop] for (uint w = 0; w < _W && !r; w++)
+        r = (_NodeMask[n * _W + w] & _SetMask[set + w]) != 0;
+    return r;
+}
+
+// ── The closest point (Ericson's, as BVHTree.ClosestPointOnTriangle) ──
+
+float3 ClosestOnTriangle(float3 p, float3 a, float3 b, float3 c, out float3 bary)
+{
+    float3 ab = b - a, ac = c - a, ap = p - a, bp = p - b, cp = p - c;
+    float d1 = dot(ab, ap), d2 = dot(ac, ap);
+    float d3 = dot(ab, bp), d4 = dot(ac, bp);
+    float d5 = dot(ab, cp), d6 = dot(ac, cp);
+    float vc = d1 * d4 - d3 * d2, vb = d5 * d2 - d1 * d6, va = d3 * d6 - d5 * d4;
+    float3 r;
+    if (d1 <= 0 && d2 <= 0) { bary = float3(1, 0, 0); r = a; }
+    else if (d3 >= 0 && d4 <= d3) { bary = float3(0, 1, 0); r = b; }
+    else if (vc <= 0 && d1 >= 0 && d3 <= 0)
+    {
+        float v0 = d1 / (d1 - d3);
+        bary = float3(1 - v0, v0, 0);
+        r = a + v0 * ab;
+    }
+    else if (d6 >= 0 && d5 <= d6) { bary = float3(0, 0, 1); r = c; }
+    else if (vb <= 0 && d2 >= 0 && d6 <= 0)
+    {
+        float w0 = d2 / (d2 - d6);
+        bary = float3(1 - w0, 0, w0);
+        r = a + w0 * ac;
+    }
+    else if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0)
+    {
+        float w0 = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        bary = float3(0, 1 - w0, w0);
+        r = b + w0 * (c - b);
+    }
+    else
+    {
+        float denom = 1.0 / (va + vb + vc);
+        float vf = vb * denom, wf = vc * denom;
+        bary = float3(1 - vf - wf, vf, wf);
+        r = a + ab * vf + ac * wf;
+    }
+    return r;
+}
+
+float BoxSqr(float3 p, float3 lo, float3 hi)
+{
+    float3 d = max(lo - p, 0) + max(p - hi, 0);
+    return dot(d, d);
+}
+
+struct Hit { bool valid; float dist; int tri; float3 bary; float3 cp; uint visits; uint tests; };
+
+// The closest point on a triangle of the part at offset set (whole: every triangle), no farther than reach: the same
+// visiting order (the nearer child first, the right one on a tie) and the same tie rule as BVHTree.FindClosest.
+Hit Closest(float3 p, bool whole, uint set, float reach, uint lane, int hint)
+{
+    uint at = lane * STACK;
+    Hit best;
+    best.valid = false;
+    best.dist = reach;
+    best.tri = -1;
+    best.bary = 0;
+    best.cp = 0;
+    best.visits = 0;
+    best.tests = 0;
+    // The whole body's search starts from the point's closest triangle of the last moment (2026-11-19): its distance bounds
+    // the search from the first node, where an empty start walked 80 nodes a point. Still the closest of all; among
+    // triangles at exactly that distance it is named first, which names the same face, edge or corner.
+    if (whole && hint >= 0 && (uint)hint < _TriCount)
+    {
+        int3 ht = _Tris[hint];
+        float3 hb;
+        float3 hc = ClosestOnTriangle(p, _BodyPos[ht.x], _BodyPos[ht.y], _BodyPos[ht.z], hb);
+        best.valid = true;
+        best.dist = distance(p, hc);
+        best.tri = hint;
+        best.bary = hb;
+        best.cp = hc;
+    }
+    // Each entry a node and its box's squared distance, measured when pushed: the same test the CPU makes on entering it.
+    uint sp = 0;
+    gsStack[at + sp] = uint2(0, asuint(BoxSqr(p, _RootBox[0].lo, _RootBox[0].hi)));
+    sp++;
+    [loop] while (sp > 0)
+    {
+        sp--;
+        uint2 entry = gsStack[at + sp];
+        uint n = entry.x;
+        float d2 = asfloat(entry.y);
+        // (HLSL's && and || evaluate both sides: the part test is nested so a whole-body search skips it.)
+        if (!whole) { if (!NodeHolds(n, set)) continue; }
+        if (d2 > best.dist * best.dist) continue;
+        best.visits++;
+        Node node = _Nodes[n];
+        if (node.a < 0)
+        {
+            uint first = (uint)(-1 - node.a);
+            [loop] for (uint i = first; i < first + (uint)node.b; i++)
+            {
+                int t = _LeafTris[i];
+                if (!whole) { if (!InSet(t, set)) continue; }
+                float3 bary;
+                best.tests++;
+                float3 cp = ClosestOnTriangle(p, _LeafPos[i * 3], _LeafPos[i * 3 + 1], _LeafPos[i * 3 + 2], bary);
+                float d = distance(p, cp);
+                if (d > best.dist || (best.valid && d == best.dist)) continue;
+                best.valid = true;
+                best.dist = d;
+                best.tri = t;
+                best.bary = bary;
+                best.cp = cp;
+            }
+            continue;
+        }
+        // The nearer child is visited first (on top). When both are as near (the point inside both boxes, as most points
+        // near the skin are), the one whose centre is nearer: the CPU takes the right one then, which made the card visit
+        // 100 nodes a point (2026-11-19). It changes only which of several triangles at exactly the same distance is named.
+        // Written as selects: two copied nodes and pushes in two branches crashed the compiler's optimizer.
+        float da = BoxSqr(p, node.loA, node.hiA);
+        float db = BoxSqr(p, node.loB, node.hiB);
+        float3 ca = p - 0.5 * (node.loA + node.hiA), cb = p - 0.5 * (node.loB + node.hiB);
+        bool aFirst = da < db || (da == db && dot(ca, ca) < dot(cb, cb));
+        uint top = min(sp, STACK - 2);   // never above: a tree this deep is not built
+        gsStack[at + top] = aFirst ? uint2((uint)node.b, asuint(db)) : uint2((uint)node.a, asuint(da));
+        gsStack[at + top + 1] = aFirst ? uint2((uint)node.a, asuint(da)) : uint2((uint)node.b, asuint(db));
+        sp = top + 2;
+    }
+    return best;
+}
+
+// ── Where on a triangle the closest point lies ──
+
+int Zeros(float3 bary, out bool z0, out bool z1, out bool z2)
+{
+    z0 = bary.x < _OnEdge;
+    z1 = bary.y < _OnEdge;
+    z2 = bary.z < _OnEdge;
+    return (z0 ? 1 : 0) + (z1 ? 1 : 0) + (z2 ? 1 : 0);
+}
+
+int2 EdgeOf(int t, bool z0, bool z1) { return _EdgePairs[t * 3 + (z0 ? 0 : z1 ? 1 : 2)]; }
+
+int CornerOf(int t, bool z0, bool z1)
+{
+    int3 tri = _Tris[t];
+    return !z0 ? tri.x : !z1 ? tri.y : tri.z;
+}
+
+float3 FeatureNormal(int t, float3 bary)
+{
+    bool z0, z1, z2;
+    int zeros = Zeros(bary, z0, z1, z2);
+    float3 n = _FaceN[t];
+    if (zeros == 1)
+    {
+        int2 faces = EdgeOf(t, z0, z1);
+        if (faces.y >= 0) n = Unit(_FaceN[faces.x] + _FaceN[faces.y]);
+    }
+    else if (zeros >= 2) n = _VertN[CornerOf(t, z0, z1)];
+    return n;
+}
+
+bool OnBorder(int t, float3 bary)
+{
+    bool z0, z1, z2;
+    int zeros = Zeros(bary, z0, z1, z2);
+    bool r = false;
+    if (zeros == 1) r = EdgeOf(t, z0, z1).y < 0;
+    else if (zeros >= 2) r = _Border[CornerOf(t, z0, z1)] != 0;
+    return r;
+}
+
+bool OnPartEdge(bool whole, uint set, int t, float3 bary)
+{
+    bool z0, z1, z2;
+    int zeros = Zeros(bary, z0, z1, z2);
+    bool r = false;
+    if (!whole && zeros == 1)
+    {
+        int2 faces = EdgeOf(t, z0, z1);
+        r = (faces.x >= 0 && !InSet(faces.x, set)) || (faces.y >= 0 && !InSet(faces.y, set));
+    }
+    else if (!whole && zeros >= 2)
+    {
+        uint corner = (uint)CornerOf(t, z0, z1);
+        uint end = _VFOffset[corner + 1];
+        [loop] for (uint i = _VFOffset[corner]; i < end && !r; i++)
+            r = !InSet((int)_VFList[i], set);
+    }
+    return r;
+}
+
+// As ClippingBody.Signed; n: the normal there (the way out of the body).
+float SignedOf(float3 p, Hit h, out float3 n)
+{
+    n = FeatureNormal(h.tri, h.bary);
+    float d = distance(p, h.cp);
+    float r = OnBorder(h.tri, h.bary) ? d : dot(p - h.cp, n);
+    return r;
+}
+
+uint SetOf(int bone, int level) { return ((uint)bone * 2 + (uint)(level - 1)) * _W; }
+
+bool SetIsWhole(int bone, int level)
+{
+    bool r = true;
+    if (bone >= 0 && (uint)bone < _BoneCount) r = _SetWhole[(uint)bone * 2 + (uint)(level - 1)] != 0;
+    return r;
+}
+
+// ── The measure (ClippingBody.Measure, near = 0) ──
+// One search site in one loop (the compiler copies a function into every place it is called; four copies of the search
+// crashed it): step 0 the whole body; 1 and 2 the own part's levels when the whole body's answer does not serve it; 3 on
+// the other parts, in ClippingBody's order.
+
+float MeasurePoint(float3 p, int bone, uint lane, uint index, bool keepHint, out float3 sN, out float wholeDist)
+{
+    float3 wholeN = 0, otherN = 0;
+    sN = 0;
+    wholeDist = FLT_MAX;
+    int hint = _UseHint != 0 ? _LastTri[index] : -1;
+    bool ownWhole = SetIsWhole(bone, 1);
+    Hit whole;
+    whole.valid = false; whole.dist = FLT_MAX; whole.tri = -1; whole.bary = 0; whole.cp = 0;
+    float wholeSigned = FLT_MAX, s = FLT_MAX, other = FLT_MAX;
+    bool levelsNeeded = false, levelsDone = false, inside = false, stop = false;
+    uint searched = 0;
+    uint last = 3 + _OthersCount;
+    [loop] for (uint q = 0; q < last && !stop; q++)
+    {
+        bool qWhole = false;
+        uint qSet = 0;
+        float qReach = _OwnReach;
+        if (q == 0)
+        {
+            qWhole = true;
+            qReach = FLT_MAX;
+        }
+        else if (q <= 2)
+        {
+            if (!levelsNeeded || levelsDone) continue;
+            if (SetIsWhole(bone, (int)q))
+            {
+                // A level with no triangle: the whole body answers (the same search as step 0).
+                if (whole.valid) { s = wholeSigned; sN = wholeN; levelsDone = true; }
+                continue;
+            }
+            qSet = SetOf(bone, (int)q);
+        }
+        else
+        {
+            if (q == 3)
+            {
+                // Level 3: the whole body. Inside its own part, or no part of its own: done.
+                if (levelsNeeded && !levelsDone) { if (whole.valid) { s = wholeSigned; sN = wholeN; } levelsDone = true; }
+                if (s < -_Below || bone < 0) { stop = true; continue; }
+                // Nothing of the body within another part's reach: none of them answers (the same answer, sooner).
+                if (!whole.valid || whole.dist > max(_OtherReach, -_Below) || _Stages == 2) { stop = true; continue; }
+            }
+            Other o = _Others[q - 3];
+            if (o.bone == bone) continue;
+            if (any(p < o.lo) || any(p > o.hi)) continue;
+            qSet = SetOf(o.bone, 1);
+            qReach = max(_OtherReach, -_Below);
+        }
+        // A part holding the whole body's closest triangle needs no search: nothing of it is nearer, and among its triangles
+        // at that distance the whole body's is the first found, so its search would give that same hit (2026-11-19: 2.3 part
+        // searches a point, most of them parts next to the closest triangle's).
+        bool fromWhole = q >= 3 && whole.valid && InSet(whole.tri, qSet);
+        Hit h;
+        if (fromWhole) h = whole;
+        else
+        {
+            if (q >= 3) searched++;
+            h = Closest(p, qWhole, qSet, qReach, lane, q == 0 ? hint : -1);
+        }
+        if (q == 0)
+        {
+            whole = h;
+            if (_UseHint != 0 && keepHint) _LastTri[index] = h.valid ? h.tri : -1;
+            if (h.valid)
+            {
+                wholeSigned = SignedOf(p, h, wholeN);
+                // For the faces' test: the distance to the body, or 0 on its border (past an opening the test does not hold).
+                wholeDist = OnBorder(h.tri, h.bary) ? 0 : h.dist;
+            }
+            bool served = h.valid && ownWhole;
+            if (!served && h.valid && h.dist <= _OwnReach)
+            {
+                uint own = SetOf(bone, 1);
+                if (InSet(h.tri, own)) served = !OnPartEdge(false, own, h.tri, h.bary);
+            }
+            if (served) { s = wholeSigned; sN = wholeN; }
+            else levelsNeeded = true;
+            // Nothing of the body within the own part's reach: its levels find nothing, the whole body answers (the same answer).
+            if (levelsNeeded && h.valid && h.dist > _OwnReach) { s = wholeSigned; sN = wholeN; levelsDone = true; }
+            if (_Stages == 1) { s = wholeSigned; sN = wholeN; stop = true; }
+            continue;
+        }
+        if (!h.valid) continue;
+        if (OnPartEdge(false, qSet, h.tri, h.bary)) continue;
+        float3 hn = wholeN;
+        float hs = wholeSigned;
+        if (!fromWhole) hs = SignedOf(p, h, hn);
+        if (q <= 2) { s = hs; sN = hn; levelsDone = true; continue; }
+        if (hs < -_Below && hs < other) { other = hs; otherN = hn; inside = true; }
+    }
+    if (_Stages == 3) return (float)searched;
+    if (_Stages == 5) return (float)whole.visits;
+    if (_Stages == 6) return (float)whole.tests;
+    if (levelsNeeded && !levelsDone && whole.valid) { s = wholeSigned; sN = wholeN; }
+    if (!(s < -_Below || bone < 0))
+    {
+        if (inside && other < s) { s = other; sN = otherN; }
+        if (s >= -_Below && whole.valid && wholeSigned < -_Below) { s = wholeSigned; sN = wholeN; }
+    }
+    return s;
+}
+
+[numthreads(GROUP, 1, 1)]
+void Measure(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex)
+{
+    uint t = id.x + _First;
+    if (t >= _MeasureEnd || t >= _PointCount) return;
+    uint i = _Ordered != 0 && t < _RealPoints ? _Order[t] : t;
+    bool facePoint = i >= _RealPoints;
+    float3 p;
+    uint at = i;   // the point whose bone and last triangle it takes
+    bool skip = false;
+    if (facePoint)
+    {
+        uint3 c;
+        float3 w;
+        p = FacePoint(i - _RealPoints, c, w);
+        at = NearestCorner(c, w);
+        if (_Gate != 0)
+        {
+            // Its corners were measured just before. One inside: that vertex counts already. All farther from the body than
+            // the face's covering radius (+0.1 mm): no point of the face can be inside (a point inside and a corner outside
+            // are at least the corner's distance and the point's depth apart).
+            skip = _Signed[c.x] < -_Below || _Signed[c.y] < -_Below || _Signed[c.z] < -_Below;
+            if (!skip)
+            {
+                float3 a = _Points[c.x], b = _Points[c.y], cc = _Points[c.z];
+                float la = distance(b, cc), lb = distance(cc, a), lc = distance(a, b);
+                float lmax = max(la, max(lb, lc));
+                float area2 = length(cross(b - a, cc - a));
+                bool obtuse = la * la + lb * lb + lc * lc - lmax * lmax <= lmax * lmax;
+                float cover = obtuse || area2 <= 1e-20 ? 0.5 * lmax : la * lb * lc / (2.0 * area2);
+                float near = min(_WholeDist[c.x], min(_WholeDist[c.y], _WholeDist[c.z]));
+                skip = near + _Below >= cover;
+            }
+            // This point: inside (deeper than 0.1 mm), the way from it to each corner crosses the skin more than 0.1 mm from
+            // it, so each corner is nearer the body than its distance from the point less 0.1 mm.
+            if (!skip)
+                skip = _WholeDist[c.x] + _Below >= distance(p, _Points[c.x]) || _WholeDist[c.y] + _Below >= distance(p, _Points[c.y]) ||
+                       _WholeDist[c.z] + _Below >= distance(p, _Points[c.z]);
+        }
+    }
+    else p = _Points[i];
+    if (skip) return;
+    if (_Stages == 4) { _Signed[i] = p.x; return; }   // profiling: no search (what sending and reading back cost)
+    float3 wayOut;
+    float wholeDist;
+    float s = MeasurePoint(p, _PointBone[at], lane, at, !facePoint, wayOut, wholeDist);
+    if (!facePoint || _Compact == 0) _Signed[i] = s;   // a face's point's own distance only for the matching pose
+    if (!facePoint) _WholeDist[i] = wholeDist;
+    if (_Compact != 0 && s < -_Below)
+    {
+        uint k;
+        InterlockedAdd(_HitCount[0], 1, k);
+        if (k < _HitCapacity)
+        {
+            _Hits[k] = float4(asfloat(i), s, 0, 0);
+            _HitNormal[k] = float4(wayOut, 0);
+        }
+    }
+}

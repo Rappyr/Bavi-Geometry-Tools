@@ -1,0 +1,227 @@
+// Compute shader for vertex dot rendering.
+// Transforms local-space vertices to world space, classifies color/size,
+// frustum-culls, and appends visible dots to an output buffer.
+// DrawProceduralIndirect then draws billboard quads from this buffer.
+
+#pragma kernel CSMain
+
+struct VertexInput
+{
+    float3 localPos;
+    uint flags;       // bit 0: selected, bit 1: active, bit 2: clipping, bit 3: mirror
+    float propWeight; // 0..1 proportional weight (original side), 0 if none
+    float mirrorPropWeight; // 0..1 mirror-side proportional weight, 0 if none
+    float groupWeight; // 0..1 vertex group weight for heatmap visualization
+};
+
+struct VertexDot
+{
+    float3 worldPos;
+    float4 color;
+    float halfSize;
+};
+
+StructuredBuffer<VertexInput> _Vertices;
+AppendStructuredBuffer<VertexDot> _OutputDots;
+
+uint _VertexCount;
+float4x4 _LocalToWorld;
+float3 _CamPos;
+float _CamFOVFactor; // 2 * tan(fov/2) / pixelHeight
+float _BasePx;
+float _CamNear;
+float _CamFar;
+uint _ShowAll; // 1 = show all vertices, 0 = only flagged/weighted
+uint _ShowGroupWeights; // 1 = show group weight heatmap, 0 = normal
+
+// Frustum planes (world space, xyz = normal, w = distance)
+float4 _FrustumPlanes[6];
+
+// Colors
+float4 _SelectedColor;
+float4 _ActiveColor;
+float4 _ClippingColor;
+float4 _MirrorColor;
+float4 _UnselectedColor;
+
+// Flag bits
+static const uint FLAG_SELECTED = 1;
+static const uint FLAG_ACTIVE   = 2;
+static const uint FLAG_CLIPPING = 4;
+static const uint FLAG_MIRROR   = 8;
+
+// Weight color ramp: exact 0 uses black, then the visible range starts at blue
+// and moves toward red in a Blender-like heatmap.
+float4 WeightToColor(float w)
+{
+    if (w <= 0.0) return float4(0.0, 0.0, 0.0, 0.25);
+    // Pure weight=1 uses a dull rose so it stays distinct from the bright-red
+    // weight≈0.95 region without washing out the scene with near-white dots.
+    if (w >= 1.0) return float4(0.85, 0.55, 0.65, 1.0);
+    float4 c;
+    if (w < 0.25)
+    {
+        float t = w / 0.25;
+        c = lerp(float4(0, 0, 1, 1), float4(0, 1, 1, 1), t);
+    }
+    else if (w < 0.5)
+    {
+        float t = (w - 0.25) / 0.25;
+        c = lerp(float4(0, 1, 1, 1), float4(0, 1, 0, 1), t);
+    }
+    else if (w < 0.75)
+    {
+        float t = (w - 0.5) / 0.25;
+        c = lerp(float4(0, 1, 0, 1), float4(1, 1, 0, 1), t);
+    }
+    else
+    {
+        float t = (w - 0.75) / 0.25;
+        c = lerp(float4(1, 1, 0, 1), float4(1, 0, 0, 1), t);
+    }
+    return c;
+}
+
+float ComputeHeatmapSizeMul(float groupWeight)
+{
+    return groupWeight > 0.0 ? 1.0 : 0.8;
+}
+
+float ComputeOutlineSizeMul(float baseSizeMul, float strength)
+{
+    return max(baseSizeMul + 0.25, baseSizeMul * (1.18 + 0.22 * saturate(strength)));
+}
+
+void AppendDot(float3 worldPos, float4 color, float halfSize)
+{
+    VertexDot dot;
+    dot.worldPos = worldPos;
+    dot.color = color;
+    dot.halfSize = halfSize;
+    _OutputDots.Append(dot);
+}
+
+bool IsInsideFrustum(float3 worldPos)
+{
+    [unroll]
+    for (int i = 0; i < 6; i++)
+    {
+        if (dot(_FrustumPlanes[i].xyz, worldPos) + _FrustumPlanes[i].w < 0)
+            return false;
+    }
+    return true;
+}
+
+[numthreads(256, 1, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID)
+{
+    uint idx = id.x;
+    if (idx >= _VertexCount) return;
+
+    VertexInput v = _Vertices[idx];
+
+    // When ShowAll is off, skip vertices that have no flags, no weight, and no group weight
+    if (!_ShowAll && v.flags == 0 && v.propWeight < 0.000001 && v.mirrorPropWeight < 0.000001
+        && (!_ShowGroupWeights || v.groupWeight < 0.000001))
+        return;
+
+    float3 worldPos = mul(_LocalToWorld, float4(v.localPos, 1.0)).xyz;
+
+    // Distance cull
+    float dist = distance(_CamPos, worldPos);
+    if (dist < _CamNear || dist > _CamFar) return;
+
+    // Frustum cull
+    if (!IsInsideFrustum(worldPos)) return;
+
+    // Classify color and size multiplier.
+    // In group-weight mode, overlays are emitted as a second, slightly larger dot
+    // so the heatmap fill remains readable underneath.
+    float4 color;
+    float sizeMul;
+    uint flags = v.flags;
+
+    if (flags & FLAG_ACTIVE)
+    {
+        color = _ActiveColor;
+        sizeMul = 1.5;
+    }
+    else if (flags & FLAG_CLIPPING)
+    {
+        color = _ClippingColor;
+        sizeMul = 1.3;
+    }
+    else if (flags & FLAG_SELECTED)
+    {
+        color = _SelectedColor;
+        sizeMul = 1.2;
+    }
+    else if (flags & FLAG_MIRROR)
+    {
+        color = _MirrorColor;
+        sizeMul = 1.2;
+    }
+    else if (v.mirrorPropWeight > 0.000001)
+    {
+        color = lerp(_UnselectedColor, _MirrorColor, v.mirrorPropWeight);
+        sizeMul = 1.0 + 0.2 * v.mirrorPropWeight;
+    }
+    else if (v.propWeight > 0.000001)
+    {
+        color = lerp(_UnselectedColor, _SelectedColor, v.propWeight);
+        sizeMul = 1.0 + 0.2 * v.propWeight;
+    }
+    else
+    {
+        // Weight heatmap (lowest priority, above plain unselected)
+        if (_ShowGroupWeights)
+        {
+            color = WeightToColor(v.groupWeight);
+            sizeMul = v.groupWeight > 0.000001 ? 1.0 : 0.8;
+        }
+        else
+        {
+            color = _UnselectedColor;
+            sizeMul = 1.0;
+        }
+    }
+
+    // Compute world-space half-size: pixel radius → world units at this depth
+    float worldPxSize = dist * _CamFOVFactor;
+
+    if (_ShowGroupWeights && !(flags & FLAG_ACTIVE) && !(flags & FLAG_CLIPPING))
+    {
+        float4 baseColor = WeightToColor(v.groupWeight);
+        float baseSizeMul = ComputeHeatmapSizeMul(v.groupWeight);
+
+        if (flags & FLAG_SELECTED)
+        {
+            AppendDot(worldPos, _SelectedColor,
+                worldPxSize * _BasePx * ComputeOutlineSizeMul(baseSizeMul, 1.0));
+        }
+        else if (flags & FLAG_MIRROR)
+        {
+            AppendDot(worldPos, _MirrorColor,
+                worldPxSize * _BasePx * ComputeOutlineSizeMul(baseSizeMul, 1.0));
+        }
+        else if (v.mirrorPropWeight > 0.000001)
+        {
+            float4 outlineColor = _MirrorColor;
+            outlineColor.a *= lerp(0.35, 0.95, saturate(v.mirrorPropWeight));
+            AppendDot(worldPos, outlineColor,
+                worldPxSize * _BasePx * ComputeOutlineSizeMul(baseSizeMul, v.mirrorPropWeight));
+        }
+        else if (v.propWeight > 0.000001)
+        {
+            float4 outlineColor = _SelectedColor;
+            outlineColor.a *= lerp(0.35, 0.95, saturate(v.propWeight));
+            AppendDot(worldPos, outlineColor,
+                worldPxSize * _BasePx * ComputeOutlineSizeMul(baseSizeMul, v.propWeight));
+        }
+
+        AppendDot(worldPos, baseColor, worldPxSize * _BasePx * baseSizeMul);
+        return;
+    }
+
+    AppendDot(worldPos, color, worldPxSize * _BasePx * sizeMul);
+}

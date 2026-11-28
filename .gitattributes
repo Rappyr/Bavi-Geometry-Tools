@@ -1,0 +1,3 @@
+# Store every file byte for byte as the working source has it: no line-ending conversion, so a .meta, a .asset or
+# the DLL is identical in the repository, the VPM zip and the maintainer's project.
+* -text

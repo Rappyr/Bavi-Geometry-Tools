@@ -1,0 +1,22 @@
+{
+  "name": "com.bavi.geometry",
+  "version": "2.1.0",
+  "displayName": "Bavi-Geometry Tools",
+  "description": "Blendshape and skin-weight tools for VRChat avatars: Advanced Shape Transfer, Weight Transfer, and an in-viewport Mesh Editor, backed by the GeometrySolvers native plugin.",
+  "unity": "2022.3",
+  "type": "tool",
+  "author": {
+    "name": "Bird",
+    "url": "https://github.com/Rappyr"
+  },
+  "license": "GPL-3.0-or-later",
+  "documentationUrl": "https://rappyr.github.io/Bavi-Geometry-Tools/",
+  "changelogUrl": "https://github.com/Rappyr/Bavi-Geometry-Tools/blob/main/CHANGELOG.md",
+  "licensesUrl": "https://github.com/Rappyr/Bavi-Geometry-Tools/blob/main/LICENSE.md",
+  "keywords": [
+    "blendshape",
+    "shapekey",
+    "mesh",
+    "vrchat"
+  ]
+}

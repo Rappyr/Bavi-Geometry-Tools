@@ -1,0 +1,190 @@
+"""Release checks for Bavi-Geometry Tools: nothing sensitive ships, and the credits match what the package contains.
+
+    python -I .github/scripts/release_checks.py [ROOT] [--private-term TEXT ...]
+
+ROOT is the repository (default: two folders above this script). Run by the maintainer's export before every commit
+(with the maintainer's own private terms, which never appear in this file) and by GitHub on every push and before
+every release (.github/workflows/checks.yml, release.yml). Exit code 0: all checks passed.
+
+| Check | Stops on |
+|---|---|
+| Secrets | Access tokens and keys (GitHub, OpenAI and Anthropic style, AWS, Google, Slack), private key blocks |
+| Files that hold secrets | .env, *.pem, *.key, *.pfx, *.p12, id_rsa, credentials*.json, settings.local.json |
+| This machine's folders | A Windows user folder or a home folder in a shipped text file (the export adds the working source's folder as a private term); any drive path inside a DLL (a build that names its build machine) |
+| E-mail addresses | Any address outside the vendored third-party source, but GitHub's no-reply ones |
+| Private terms | Each --private-term (or the BAVI_PRIVATE_TERMS environment variable, one per line), anywhere |
+| Old addresses | The private repository of before the public release, its issue-upload videos, another tool's VCC listing |
+| Credits | Every part the DLL contains (THIRD-PARTY-NOTICES.md) named in the README's credits with its version; the notices beside the DLL the same as the source's; the licence the same in package.json, LICENSE.md and the README; Blender and the AI assistance credited |
+"""
+import argparse
+import json
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
+
+TEXT_EXT = {".cs", ".md", ".json", ".py", ".asmdef", ".txt", ".yml", ".yaml", ".shader", ".compute", ".hlsl", ".cginc",
+            ".uss", ".uxml", ".cpp", ".h", ".hpp", ".ipp", ".cmake", ".ps1", ".cmd", ".toml", ".meta", ".html", ".js", ".css"}
+SKIP_DIRS = {".git", "site", "__pycache__"}
+VENDORED = os.path.join("NativePlugins~", "GeometrySolvers", "deps") + os.sep
+SELF = os.path.join(".github", "scripts", "release_checks.py")
+
+SECRETS = [
+    ("a GitHub token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})")),
+    ("an API key (sk-...)", re.compile(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_\-]{24,}")),
+    ("an AWS access key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("a Google API key", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b")),
+    ("a Slack token", re.compile(r"\bxox[abprs]-[A-Za-z0-9\-]{10,}")),
+    ("a private key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY")),
+]
+SECRET_FILES = re.compile(r"(?i)^(?:\.env(?:\..*)?|.*\.(?:pem|key|pfx|p12|keystore)|id_rsa.*|id_ed25519.*|credentials.*\.json|settings\.local\.json)$")
+LOCAL_PATHS = re.compile(r"(?i)(?:\b[A-Z]:[\\/]+Users[\\/]|/(?:c|home|Users)/[A-Za-z0-9_.\-]+/)")
+DLL_PATH = re.compile(rb"[A-Za-z]:\\[\x20-\x7e]{4,120}")
+EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+EMAIL_OK = re.compile(r"(?i)(?:@users\.noreply\.github\.com$|^noreply@|^git@github\.com$|@example\.(?:com|org)$)")
+OLD_ADDRESSES = [
+    ("the private repository", re.compile(r"github\.com/Rappyr/Bavi-Geometry(?![-\w])")),
+    ("a video uploaded to the private repository's issue", re.compile(r"github\.com/user-attachments/assets/")),
+    ("the Motion Patcher's VCC listing", re.compile(r"rappyr\.github\.io/Bavi-VPM\b")),
+]
+
+
+def files(root):
+    for base, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        for n in names:
+            full = os.path.join(base, n)
+            yield os.path.relpath(full, root), full
+
+
+def read_text(full):
+    try:
+        with open(full, "r", encoding="utf-8") as f:
+            return f.read()
+    except (UnicodeDecodeError, OSError):
+        return None
+
+
+def check_files(root, private_terms):
+    problems = []
+    terms = [t for t in private_terms if t.strip()]
+    for rel, full in files(root):
+        name = os.path.basename(rel)
+        ext = os.path.splitext(name)[1].lower()
+        vendored = rel.startswith(VENDORED)
+        if SECRET_FILES.match(name):
+            problems.append(f"{rel}: a file of a kind that holds secrets")
+        if ext == ".dll":
+            with open(full, "rb") as f:
+                data = f.read()
+            m = DLL_PATH.search(data)
+            if m:
+                problems.append(f"{rel}: names a folder of the machine that built it ({m.group(0).decode('ascii')[:80]})")
+            low = data.lower()
+            for t in terms:
+                if t.lower().encode("utf-8") in low:
+                    problems.append(f"{rel}: contains a private term")
+            continue
+        if ext not in TEXT_EXT and name not in {"LICENSE", "README", ".gitattributes", ".gitignore"}:
+            continue
+        text = read_text(full)
+        if text is None:
+            continue
+        lowered = text.lower()
+        for t in terms:
+            if t.lower() in lowered:
+                problems.append(f"{rel}: contains a private term")
+        for what, rx in SECRETS:
+            m = rx.search(text)
+            if m:
+                problems.append(f"{rel}:{text.count(chr(10), 0, m.start()) + 1}: {what}")
+        if vendored or rel == SELF:
+            continue
+        m = LOCAL_PATHS.search(text)
+        if m:
+            problems.append(f"{rel}:{text.count(chr(10), 0, m.start()) + 1}: names a folder on the maintainer's machine ({m.group(0)})")
+        # The third-party notices quote licence texts, whose copyright lines name their authors' addresses.
+        for m in ([] if name.endswith("THIRD-PARTY-NOTICES.md") else EMAIL.finditer(text)):
+            addr = m.group(0).rstrip(".")
+            if not EMAIL_OK.search(addr) and not re.match(r"^\d", addr):
+                problems.append(f"{rel}:{text.count(chr(10), 0, m.start()) + 1}: an e-mail address ({addr})")
+        for what, rx in OLD_ADDRESSES:
+            m = rx.search(text)
+            if m:
+                problems.append(f"{rel}:{text.count(chr(10), 0, m.start()) + 1}: links {what}")
+    return problems
+
+
+def section(text, heading):
+    m = re.search(r"(?m)^##\s+" + re.escape(heading) + r"\s*$", text)
+    if not m:
+        return None
+    rest = text[m.end():]
+    n = re.search(r"(?m)^##\s", rest)
+    return rest[: n.start()] if n else rest
+
+
+def check_credits(root):
+    problems = []
+    notices_path = os.path.join(root, "NativePlugins~", "GeometrySolvers", "THIRD-PARTY-NOTICES.md")
+    beside_dll = os.path.join(root, "Plugins", "x86_64", "GeometrySolvers.THIRD-PARTY-NOTICES.md")
+    readme = read_text(os.path.join(root, "README.md")) or ""
+    credits = section(readme, "License and credits")
+    if credits is None:
+        return ["README.md: no '## License and credits' section"]
+    notices = read_text(notices_path)
+    if notices is None:
+        return [f"{os.path.relpath(notices_path, root)}: missing"]
+    if read_text(beside_dll) != notices:
+        problems.append("Plugins/x86_64/GeometrySolvers.THIRD-PARTY-NOTICES.md differs from NativePlugins~/GeometrySolvers/THIRD-PARTY-NOTICES.md")
+    contains = section(notices, "What the DLL contains")
+    rows = [r for r in (contains or "").splitlines() if r.startswith("|") and not r.startswith("|---") and "Component" not in r]
+    if not rows:
+        problems.append("THIRD-PARTY-NOTICES.md: no table under '## What the DLL contains'")
+    low = credits.lower()
+    for r in rows:
+        cells = [c.strip() for c in r.strip("|").split("|")]
+        name = re.split(r"\s+code\b|'s\b|,", cells[0])[0].strip()
+        if name.lower() not in low:
+            problems.append(f"README.md credits: '{name}' is in the DLL (THIRD-PARTY-NOTICES.md) but not credited")
+        version = re.search(r"\b\d+\.\d+(?:\.\d+)?\b", cells[1]) if len(cells) > 1 else None
+        if version and version.group(0) not in credits:
+            problems.append(f"README.md credits: {name} {version.group(0)} (the notices' version) is not the version credited")
+    try:
+        with open(os.path.join(root, "package.json"), encoding="utf-8") as f:
+            license_id = json.load(f).get("license", "")
+    except (OSError, ValueError):
+        license_id = ""
+        problems.append("package.json: unreadable")
+    if license_id and license_id not in credits:
+        problems.append(f"README.md credits: the licence '{license_id}' of package.json is not named")
+    lic = read_text(os.path.join(root, "LICENSE.md")) or ""
+    if "GNU GENERAL PUBLIC LICENSE" not in lic.upper() or "Version 3" not in lic:
+        problems.append("LICENSE.md: not the GPL version 3 that package.json names")
+    if "blender" not in low:
+        problems.append("README.md credits: Blender is not credited (parts of the Mesh Editor follow Blender's source)")
+    if "ai" not in re.findall(r"\b[a-z]+\b", low):
+        problems.append("README.md credits: the AI assistance is not disclosed")
+    return problems
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("root", nargs="?", default=DEFAULT_ROOT)
+    ap.add_argument("--private-term", action="append", default=[])
+    a = ap.parse_args()
+    terms = list(a.private_term) + [t for t in os.environ.get("BAVI_PRIVATE_TERMS", "").splitlines()]
+    problems = check_files(a.root, terms) + check_credits(a.root)
+    if problems:
+        print(f"Release checks: {len(problems)} problem(s)")
+        for p in problems:
+            print("  " + p)
+        return 1
+    print("Release checks: nothing sensitive found; the credits match the notices.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

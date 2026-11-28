@@ -1,0 +1,26 @@
+{
+    "name": "BaviGeometry.ShapeTransfer",
+    "rootNamespace": "BaviGeometry.ShapeTransfer",
+    "references": [
+        "BaviGeometry.Runtime",
+        "BaviGeometry.Native",
+        "BaviGeometry.Common"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [
+        {
+            "name": "com.vrchat.base",
+            "expression": "",
+            "define": "VRC_SDK_VRCSDK3"
+        }
+    ],
+    "noEngineReferences": false
+}
