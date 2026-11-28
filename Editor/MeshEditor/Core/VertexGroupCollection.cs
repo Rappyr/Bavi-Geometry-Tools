@@ -550,6 +550,58 @@ namespace BaviGeometry.MeshEditor.Core
         }
 
         /// <summary>
+        /// Normalizes vertex <paramref name="w"/> where a mirrored stroke painted both the active bone <paramref name="a"/> and
+        /// its partner <paramref name="b"/> (2026-11-28, the owner's "Blend both"): the two keep what was painted, side by
+        /// side; if together they pass the budget (1 less the locked groups) they share it in proportion; the other unlocked
+        /// bones make room. With no other bone to take the rest, the two absorb it in proportion (evenly when both are 0).
+        /// On the center line, where both sides paint the same amount, the two come out equal.
+        /// Returns true when it put back weight the two were lowered to (no other bone holds weight there; Docs/51).
+        /// </summary>
+        internal static bool NormalizeBoneWeightsTogetherAtVertex(int w,
+            List<VertexGroup> lockedGroups, List<VertexGroup> unlockedGroups, VertexGroup a, VertexGroup b)
+        {
+            float lockedSum = 0f;
+            for (int i = 0; i < lockedGroups.Count; i++)
+                lockedSum += lockedGroups[i].Weights[w];
+            float budget = Mathf.Max(0f, 1f - lockedSum);
+
+            float pa = Mathf.Clamp(a.Weights[w], 0f, budget);
+            float pb = Mathf.Clamp(b.Weights[w], 0f, budget);
+            float painted = pa + pb;
+            if (painted > budget)
+            {
+                float scale = budget / painted;
+                pa *= scale;
+                pb *= scale;
+                painted = budget;
+            }
+
+            float otherSum = 0f;
+            for (int i = 0; i < unlockedGroups.Count; i++)
+                if (unlockedGroups[i] != a && unlockedGroups[i] != b) otherSum += unlockedGroups[i].Weights[w];
+
+            if (otherSum < 1e-6f)
+            {
+                // No other influence can hold the remainder: the two absorb it.
+                bool keptBack = painted < budget - 1e-6f;
+                if (painted > 1e-6f) { pa *= budget / painted; pb *= budget / painted; }
+                else { pa = pb = budget * 0.5f; }
+                a.Weights[w] = pa;
+                b.Weights[w] = pb;
+                for (int i = 0; i < unlockedGroups.Count; i++)
+                    if (unlockedGroups[i] != a && unlockedGroups[i] != b) unlockedGroups[i].Weights[w] = 0f;
+                return keptBack;
+            }
+
+            a.Weights[w] = pa;
+            b.Weights[w] = pb;
+            float redistScale = (budget - painted) / otherSum;
+            for (int i = 0; i < unlockedGroups.Count; i++)
+                if (unlockedGroups[i] != a && unlockedGroups[i] != b) unlockedGroups[i].Weights[w] *= redistScale;
+            return false;
+        }
+
+        /// <summary>
         /// Set to 0 any weight below threshold on the active group.
         /// </summary>
         public void CleanWeights(float threshold)

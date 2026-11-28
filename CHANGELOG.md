@@ -3,6 +3,20 @@
 Changes to Bavi-Geometry that users notice, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.1.1] - 2026-11-28
+
+### Fixed
+
+- Mesh Editor, weight painting with symmetry: where a stroke and its mirror meet near the center line, the mirrored
+  side no longer wins. Left and right bones now blend there (equal on the center line), and a center bone such as Hips
+  is painted once, not twice.
+- Mesh Editor, Gradient, Line and Flood Fill with symmetry: the mirrored side is now an exact mirror image. Line's
+  mirror no longer comes out wider; vertices on the center line take both bones; Gradient and Line follow
+  Auto-normalize; Flood Fill gives the mirrored island its own bone at full value, splits an island that crosses the
+  center line (and Shift's whole mesh) into left and right, and fills a center bone once.
+- Unity 6: the remove button on the Advanced Shape Transfer Viewer's rows logged "Unable to load the icon:
+  'winbtn_win_close'" (Unity 6 no longer has that icon).
+
 ## [2.1.0] - 2026-11-28
 
 The first public release, as **Bavi-Geometry Tools** (the package id stays `com.bavi.geometry`).

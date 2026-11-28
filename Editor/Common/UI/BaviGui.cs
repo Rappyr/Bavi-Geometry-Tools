@@ -485,10 +485,25 @@ namespace BaviGeometry.Common
             return GUI.Button(Middle(r, 16f), Tip(r, content), IconButtonStyle);
         }
 
+        /// <summary>
+        /// The first of Unity's built-in editor icons named in <paramref name="names"/> that this Unity has, or null. A name
+        /// it lacks is skipped quietly: <c>IconContent</c> alone logs "Unable to load the icon" as an error (2026-11-28, Unity 6
+        /// has no 'winbtn_win_close'). The image is <c>IconContent</c>'s, so the skin's and the screen's variant is used.
+        /// Only for icons <c>FindTexture</c> finds (an asset type's icon, such as "Mesh Icon", it does not).
+        /// </summary>
+        public static Texture EditorIcon(params string[] names)
+        {
+            foreach (string name in names)
+                if (!string.IsNullOrEmpty(name) && EditorGUIUtility.FindTexture(name) != null)
+                    return EditorGUIUtility.IconContent(name).image;
+            return null;
+        }
+
         // 2.0.112 (the owner: a remove item in a drop-down menu is clunky, and few users know Del): a row's own remove
         // and bring-back buttons, 18 px, just left of its ⋮. Drawn icons, no colour (colour only for state).
         static Texture _removeIcon, _restoreIcon;
-        static Texture RemoveIcon => _removeIcon ??= EditorGUIUtility.IconContent("winbtn_win_close").image;
+        // Unity 6 has no 'winbtn_win_close' (2026-11-28): its CrossIcon there; 2022 keeps the window close cross it had.
+        static Texture RemoveIcon => _removeIcon ??= EditorIcon("winbtn_win_close", "CrossIcon");
         static Texture RestoreIcon => _restoreIcon ??= EditorGUIUtility.IconContent("Refresh").image;
 
         /// <summary>A row's ✕ (18 px; take the row off, or leave it out). True when clicked.</summary>

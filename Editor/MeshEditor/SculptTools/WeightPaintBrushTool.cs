@@ -38,6 +38,7 @@ namespace BaviGeometry.MeshEditor.SculptTools
     /// |---|---|---|
     /// | Q2 | A mirrored Restore pulled the counterpart group toward the ACTIVE group's reference, which overwrote the counterpart's weights with the other side's | The counterpart goes back toward its own reference (<see cref="RestoreReferenceOf"/>) |
     /// | Q4 | On one mesh, Smooth All and Restore All under a mask group changed bone groups, yet the stroke's end and a cancel never committed them, so the skin the save writes kept the old weights | The end commits the bones whenever the stroke wrote them (<see cref="EndStroke"/>), and a single-mesh cancel ends the stroke as its release would (<see cref="CancelDrag(MeshEditorSession)"/>) |
+    /// | Q7 (2026-11-28, the owner) | Where the stroke and a mirror part both reached a vertex, each part painted and normalized after the other: a center bone was painted twice, and of an L/R pair the mirrored side won ("the mirrored side takes dominance … instead of blending/averaging") | Parts into the same group are merged, each vertex once at its stronger strength; an L/R pair is normalized together where both sides reach (the owner's "Blend both"). Average All keeps its two averages, one per side |
     ///
     /// FAILING CLOSED. A press that finds no measured reach paints nothing, records no undo step
     /// and starts no stroke, with one [Mesh Editor] line: inside a mesh view when the dispatcher
@@ -495,17 +496,14 @@ namespace BaviGeometry.MeshEditor.SculptTools
                             restoreGroups.Add(g);
                     }
                 }
-                PaintRestoreAllPart(parts.Direct, restoreGroups, _restoreAllSnapshots, data,
-                    strength, dt, session, affected);
-
-                // Mirror axes: the part carried across each live plane
-                for (int axis = 0; axis < 3; axis++)
-                {
-                    Footprint carried = parts.Carried(axis);
-                    if (carried == null) continue;
-                    PaintRestoreAllPart(carried, restoreGroups, _restoreAllSnapshots, data,
+                // The parts carried across each live plane go to the same groups: merged with the direct part, each
+                // vertex restored once at its stronger strength (2026-11-28; before, a vertex two parts reached went twice).
+                if (CombineMirrorPartsOneAfterAnother)
+                    foreach (Footprint part in PartsOneAfterAnother(parts))
+                        PaintRestoreAllPart(part, restoreGroups, _restoreAllSnapshots, data, strength, dt, session, affected);
+                else
+                    PaintRestoreAllPart(MergedWithEveryCarried(parts), restoreGroups, _restoreAllSnapshots, data,
                         strength, dt, session, affected);
-                }
 
                 if (session.AutoNormalize && affected.Count > 0)
                     NormalizeBoneWeights(session, affected);
@@ -526,40 +524,40 @@ namespace BaviGeometry.MeshEditor.SculptTools
             else if (_effectiveMode == WeightPaintMode.SmoothAll && smoothAllGroups != null)
             {
                 // SmoothAll: smooth every unlocked bone group simultaneously
-                PaintSmoothAllPart(parts.Direct, smoothAllGroups, allSnapshots, data,
-                    strength, dt, ctrlHeld, session, affected);
-
-                // Mirror axes: the part carried across each live plane
-                for (int axis = 0; axis < 3; axis++)
-                {
-                    Footprint carried = parts.Carried(axis);
-                    if (carried == null) continue;
-                    PaintSmoothAllPart(carried, smoothAllGroups, allSnapshots, data,
+                // The parts carried across each live plane go to the same groups: merged with the direct part, each
+                // vertex smoothed once at its stronger strength (2026-11-28; before, a vertex two parts reached went twice).
+                if (CombineMirrorPartsOneAfterAnother)
+                    foreach (Footprint part in PartsOneAfterAnother(parts))
+                        PaintSmoothAllPart(part, smoothAllGroups, allSnapshots, data, strength, dt, ctrlHeld, session, affected);
+                else
+                    PaintSmoothAllPart(MergedWithEveryCarried(parts), smoothAllGroups, allSnapshots, data,
                         strength, dt, ctrlHeld, session, affected);
-                }
 
                 // Normalize all affected
                 if (session.AutoNormalize && affected.Count > 0)
                     NormalizeBoneWeights(session, affected);
             }
+            else if (CombineMirrorPartsOneAfterAnother)
+                PaintGroupPartsOneAfterAnother(session, parts, group, snapshot, data, strength, dt, ctrlHeld, brush, affected);
             else
             {
-                // Paint the direct part into the active group
-                PaintPart(parts.Direct, group, snapshot, _restoreSnapshot, data,
-                    strength, dt, ctrlHeld, brush, session, affected);
-
-                // Mirror axes: paint the carried part into the counterpart L/R group if one exists, else same group
+                // Where the stroke and its mirror meet (2026-11-28, the owner: "the mirrored side takes dominance overriding
+                // the overlapping section instead of blending/averaging between the two sides"; the owner's pick "Blend
+                // both"). Until then each part was painted and normalized after the other: a center bone was painted twice
+                // where its two parts met, and a left/right pair was normalized side by side, the mirror's first, so the
+                // active bone then kept only what was left (UpperLeg.L 0.158, UpperLeg.R 0.283 on the center line).
+                //
+                // | Part | Now |
+                // |---|---|
+                // | The mirror into the active group itself (Y, Z; X for a center bone, its own mirror) | Merged with the direct part: each vertex once, at the stronger of its two strengths, as by one brush |
+                // | The X mirror into the active bone's partner | Painted into the partner, as before; where both sides reach a vertex, the two bones are normalized together (both kept, the others make room) |
+                VertexGroup pairGroup = null;
+                Footprint pairPart = null;
+                _ownGroupParts.Clear();
                 for (int axis = 0; axis < 3; axis++)
                 {
                     Footprint carried = parts.Carried(axis);
                     if (carried == null) continue;
-
-                    VertexGroup mirrorGroup = group;
-                    float[] mirrorSnapshot = snapshot;
-                    float[] mirrorReference = _restoreSnapshot;
-                    HashSet<int> mirrorAffected = affected;
-
-                    // For X-axis symmetry, try to find counterpart L/R group
                     if (axis == 0)
                     {
                         // A bone on one side with no partner (a pocket, a bag strap): the mirrored part paints nothing.
@@ -567,32 +565,52 @@ namespace BaviGeometry.MeshEditor.SculptTools
                         if (counterIdx < 0) continue;
                         if (counterIdx != session.VertexGroups.ActiveIndex)
                         {
-                            var cg = session.VertexGroups.Groups[counterIdx];
-                            mirrorGroup = cg;
-                            mirrorSnapshot = (_effectiveMode == WeightPaintMode.Smooth || _effectiveMode == WeightPaintMode.Average)
-                                ? (float[])cg.Weights.Clone() : null;
-                            // Restore takes the counterpart back toward ITS OWN reference. The
-                            // active group's, read here until D-d, pulled it toward the other
-                            // side's weights and lost its own (Q2).
-                            mirrorReference = _effectiveMode == WeightPaintMode.Restore ? RestoreReferenceOf(session, cg) : null;
-                            mirrorAffected = new HashSet<int>();
+                            pairGroup = session.VertexGroups.Groups[counterIdx];
+                            pairPart = carried;
+                            continue;
                         }
                     }
-
-                    PaintPart(carried, mirrorGroup, mirrorSnapshot, mirrorReference, data,
-                        strength, dt, ctrlHeld, brush, session, mirrorAffected);
-
-                    // Normalize counterpart group vertices if needed — prioritize
-                    // the mirror group (it's the one painted on this side).
-                    if (mirrorGroup != group && mirrorGroup.Type == VertexGroupType.Bone
-                        && session.AutoNormalize && mirrorAffected.Count > 0)
-                        NormalizeBoneWeights(session, mirrorAffected, mirrorGroup, _lowered);
+                    _ownGroupParts.Add(carried);
                 }
 
-                // For bone groups, normalize weights across all bones for affected
-                // vertices — prioritize the painted (active) group.
-                if (group.Type == VertexGroupType.Bone && session.AutoNormalize && affected.Count > 0)
-                    NormalizeBoneWeights(session, affected, group, _lowered);
+                PaintPart(Merged(parts.Direct, _ownGroupParts), group, snapshot, _restoreSnapshot, data,
+                    strength, dt, ctrlHeld, brush, session, affected);
+
+                HashSet<int> pairAffected = null;
+                if (pairPart != null)
+                {
+                    float[] pairSnapshot = (_effectiveMode == WeightPaintMode.Smooth || _effectiveMode == WeightPaintMode.Average)
+                        ? (float[])pairGroup.Weights.Clone() : null;
+                    // Restore takes the counterpart back toward ITS OWN reference. The active group's, read here until
+                    // D-d, pulled it toward the other side's weights and lost its own (Q2).
+                    float[] pairReference = _effectiveMode == WeightPaintMode.Restore ? RestoreReferenceOf(session, pairGroup) : null;
+                    pairAffected = new HashSet<int>();
+                    PaintPart(pairPart, pairGroup, pairSnapshot, pairReference, data,
+                        strength, dt, ctrlHeld, brush, session, pairAffected);
+                }
+
+                if (session.AutoNormalize)
+                {
+                    bool ownBone = group.Type == VertexGroupType.Bone;
+                    bool pairBone = pairGroup != null && pairGroup.Type == VertexGroupType.Bone && pairAffected.Count > 0;
+                    if (ownBone && pairBone)
+                    {
+                        // Each vertex once: by the side that reached it, or by both together.
+                        _both.Clear();
+                        foreach (int w in affected) if (pairAffected.Contains(w)) _both.Add(w);
+                        affected.ExceptWith(_both);
+                        pairAffected.ExceptWith(_both);
+                        if (affected.Count > 0) NormalizeBoneWeights(session, affected, group, _lowered);
+                        if (pairAffected.Count > 0) NormalizeBoneWeights(session, pairAffected, pairGroup, _lowered);
+                        if (_both.Count > 0) NormalizeBoneWeightsTogether(session, _both, group, pairGroup, _lowered);
+                        affected.UnionWith(_both);
+                    }
+                    else
+                    {
+                        if (ownBone && affected.Count > 0) NormalizeBoneWeights(session, affected, group, _lowered);
+                        if (pairBone) NormalizeBoneWeights(session, pairAffected, pairGroup, _lowered);
+                    }
+                }
             }
 
             // Mark GPU dirty for live feedback
@@ -1081,8 +1099,141 @@ namespace BaviGeometry.MeshEditor.SculptTools
                     session.NoteNormalizeKept(w);
         }
 
+        /// <summary>
+        /// Normalizes the vertices both sides of a mirrored stroke reached (2026-11-28, the owner's "Blend both"): the
+        /// active bone <paramref name="a"/> and its partner <paramref name="b"/> keep what each side painted, side by side,
+        /// and the other bones make room (<see cref="VertexGroupCollection.NormalizeBoneWeightsTogetherAtVertex"/>). With
+        /// either one locked or not a bone, each is normalized on its own, as one side's vertices are.
+        /// </summary>
+        internal static void NormalizeBoneWeightsTogether(MeshEditorSession session, HashSet<int> bothWelded,
+            VertexGroup a, VertexGroup b, HashSet<int> lowered = null)
+        {
+            var lockedGroups = new List<VertexGroup>();
+            var unlockedGroups = new List<VertexGroup>();
+            foreach (var g in session.VertexGroups.Groups)
+            {
+                if (g.Type != VertexGroupType.Bone) continue;
+                if (g.IsLocked) lockedGroups.Add(g);
+                else unlockedGroups.Add(g);
+            }
+            if (!unlockedGroups.Contains(a) || !unlockedGroups.Contains(b))
+            {
+                NormalizeBoneWeights(session, bothWelded, a, lowered);
+                return;
+            }
+            foreach (int w in bothWelded)
+                if (VertexGroupCollection.NormalizeBoneWeightsTogetherAtVertex(w, lockedGroups, unlockedGroups, a, b)
+                    && (lowered == null || lowered.Contains(w)))
+                    session.NoteNormalizeKept(w);
+        }
+
+        /// <summary>
+        /// Test seam, for the golden master only (WeightBrushGoldenMasterTests): combine a tick's mirror parts one after the
+        /// other, each painted and normalized on its own, as the brush did until 2026-11-28. The golden master compares
+        /// this brush with a copy of the old one to prove the reach; the combine moved on purpose that day (the owner's
+        /// "Blend both"), and WeightBrushMirrorOverlapTests pins it. Never set outside a test.
+        /// </summary>
+        internal static bool CombineMirrorPartsOneAfterAnother;
+
+        static IEnumerable<Footprint> PartsOneAfterAnother(WeightParts parts)
+        {
+            yield return parts.Direct;
+            for (int axis = 0; axis < 3; axis++)
+            {
+                Footprint carried = parts.Carried(axis);
+                if (carried != null) yield return carried;
+            }
+        }
+
+        /// <summary>The single-group combine until 2026-11-28 (<see cref="CombineMirrorPartsOneAfterAnother"/>), unchanged.</summary>
+        void PaintGroupPartsOneAfterAnother(MeshEditorSession session, WeightParts parts, VertexGroup group, float[] snapshot,
+            EditableMeshData data, float strength, float dt, bool ctrlHeld, SculptBrushSettings brush, HashSet<int> affected)
+        {
+            PaintPart(parts.Direct, group, snapshot, _restoreSnapshot, data, strength, dt, ctrlHeld, brush, session, affected);
+            for (int axis = 0; axis < 3; axis++)
+            {
+                Footprint carried = parts.Carried(axis);
+                if (carried == null) continue;
+                VertexGroup mirrorGroup = group;
+                float[] mirrorSnapshot = snapshot;
+                float[] mirrorReference = _restoreSnapshot;
+                HashSet<int> mirrorAffected = affected;
+                if (axis == 0)
+                {
+                    int counterIdx = session.VertexGroups.MirrorGroupIndex(session.VertexGroups.ActiveIndex);
+                    if (counterIdx < 0) continue;
+                    if (counterIdx != session.VertexGroups.ActiveIndex)
+                    {
+                        var cg = session.VertexGroups.Groups[counterIdx];
+                        mirrorGroup = cg;
+                        mirrorSnapshot = (_effectiveMode == WeightPaintMode.Smooth || _effectiveMode == WeightPaintMode.Average)
+                            ? (float[])cg.Weights.Clone() : null;
+                        mirrorReference = _effectiveMode == WeightPaintMode.Restore ? RestoreReferenceOf(session, cg) : null;
+                        mirrorAffected = new HashSet<int>();
+                    }
+                }
+                PaintPart(carried, mirrorGroup, mirrorSnapshot, mirrorReference, data, strength, dt, ctrlHeld, brush, session, mirrorAffected);
+                if (mirrorGroup != group && mirrorGroup.Type == VertexGroupType.Bone && session.AutoNormalize && mirrorAffected.Count > 0)
+                    NormalizeBoneWeights(session, mirrorAffected, mirrorGroup, _lowered);
+            }
+            if (group.Type == VertexGroupType.Bone && session.AutoNormalize && affected.Count > 0)
+                NormalizeBoneWeights(session, affected, group, _lowered);
+        }
+
         // The vertices this tick's dab lowered in the group it painted (Docs/51).
         readonly HashSet<int> _lowered = new HashSet<int>();
+
+        // A tick's mirror parts that paint the active group itself, the vertices both sides of a pair reached, and the
+        // merged footprint (reused tick after tick, as the reach's own footprints are).
+        readonly List<Footprint> _ownGroupParts = new List<Footprint>(3);
+        readonly HashSet<int> _both = new HashSet<int>();
+        readonly Footprint _merged = new Footprint();
+        readonly Dictionary<int, int> _mergedAt = new Dictionary<int, int>();
+
+        /// <summary>
+        /// <paramref name="direct"/> with <paramref name="more"/> added: each vertex once, at the strongest of its strengths,
+        /// in the direct part's order and then each added part's (Average sums in entry order). The direct part itself
+        /// when nothing is added, so a stroke without a mirror paints exactly as before.
+        /// </summary>
+        Footprint Merged(Footprint direct, List<Footprint> more)
+        {
+            if (more.Count == 0) return direct;
+            _merged.Clear();
+            _mergedAt.Clear();
+            Append(direct);
+            foreach (Footprint part in more) Append(part);
+            return _merged;
+        }
+
+        /// <summary>The direct part with every carried part (the all-bones modes, whose parts all paint the same groups).</summary>
+        Footprint MergedWithEveryCarried(WeightParts parts)
+        {
+            _ownGroupParts.Clear();
+            for (int axis = 0; axis < 3; axis++)
+            {
+                Footprint carried = parts.Carried(axis);
+                if (carried != null) _ownGroupParts.Add(carried);
+            }
+            return Merged(parts.Direct, _ownGroupParts);
+        }
+
+        void Append(Footprint part)
+        {
+            if (part == null) return;
+            for (int i = 0; i < part.Count; i++)
+            {
+                int w = part.Welded[i];
+                if (_mergedAt.TryGetValue(w, out int at))
+                {
+                    if (part.Weight[i] > _merged.Weight[at]) _merged.Weight[at] = part.Weight[i];
+                }
+                else
+                {
+                    _mergedAt[w] = _merged.Count;
+                    _merged.Add(w, part.DistanceWorld[i], part.Weight[i], part.Source[i]);
+                }
+            }
+        }
 
         void HandleAdjustMode(MeshEditorSession session, SceneView sceneView, Event evt,
             SculptBrushSettings brush)

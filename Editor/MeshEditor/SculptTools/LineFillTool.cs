@@ -26,8 +26,7 @@ namespace BaviGeometry.MeshEditor.SculptTools
         State _state;
         List<Vector2> _pts = new List<Vector2>();
         List<float> _radii = new List<float>();   // per-point perpendicular reach (screen px)
-        float[] _baseSnapshot;
-        Dictionary<VertexGroup, float[]> _mirrorSnapshots;
+        WeightFill.Snapshot _snapshot;   // the groups the fill may write, as they were at its first write
         bool _ctrlHeld;
         int _activeDragTarget = -1;
         bool _snapshotTaken;
@@ -52,8 +51,7 @@ namespace BaviGeometry.MeshEditor.SculptTools
             _state = State.Idle;
             _pts.Clear();
             _radii.Clear();
-            _baseSnapshot = null;
-            _mirrorSnapshots = null;
+            _snapshot = null;
             _snapshotTaken = false;
             _activeDragTarget = -1;
             _isAdjustingRadius = false;
@@ -324,18 +322,7 @@ namespace BaviGeometry.MeshEditor.SculptTools
         {
             if (_snapshotTaken) return;
             session.RecordUndo("Line Fill Weight");
-            _baseSnapshot = (float[])group.Weights.Clone();
-            _mirrorSnapshots = new Dictionary<VertexGroup, float[]>();
-            if (session.VertexGroups != null)
-            {
-                int counterIdx = session.VertexGroups.FindCounterpartGroup(session.VertexGroups.ActiveIndex);
-                if (counterIdx >= 0)
-                {
-                    var counterpart = session.VertexGroups.Groups[counterIdx];
-                    if (!counterpart.IsLocked)
-                        _mirrorSnapshots[counterpart] = (float[])counterpart.Weights.Clone();
-                }
-            }
+            _snapshot = WeightFill.Take(session, group);
             if (session.PaintRestoreSnapshots == null && session.VertexGroups != null)
                 session.PaintRestoreSnapshots = WeightPaintBlendUtility.CaptureRestoreSnapshots(session);
             _snapshotTaken = true;
@@ -619,44 +606,7 @@ namespace BaviGeometry.MeshEditor.SculptTools
                 WeightPaintSymmetryUtility.ResolveDominantSide(values, session.SymmetryZ)
             };
 
-            var specs = WeightPaintSymmetryUtility.BuildSpecs(session, sourceSigns);
-            if (specs.Count == 0)
-            {
-                if (_baseSnapshot != null)
-                    System.Array.Copy(_baseSnapshot, group.Weights, _baseSnapshot.Length);
-
-                for (int w = 0; w < weldedCount; w++)
-                {
-                    if (!included[w]) continue;
-
-                    float baseW = _baseSnapshot != null ? _baseSnapshot[w] : group.Weights[w];
-                    group.SetWeight(w, WeightPaintBlendUtility.ComposeBrush(baseW, values[w], opacity, blendMode));
-                }
-            }
-            else
-            {
-                VertexGroup xMirrorGroup = WeightPaintSymmetryUtility.HasAxis(specs, 0)
-                    ? WeightPaintSymmetryUtility.ResolveXAxisMirrorGroup(session, group)
-                    : group;
-                float[] xMirrorSnapshot = WeightPaintSymmetryUtility.ResolveSnapshot(
-                    xMirrorGroup,
-                    group,
-                    _baseSnapshot,
-                    _mirrorSnapshots);
-
-                WeightPaintSymmetryUtility.RestoreSnapshots(group, _baseSnapshot, xMirrorGroup, xMirrorSnapshot);
-                // Unpaired points follow their mirror image here as in a stroke, or stay still (Unpaired Points, 2.0.85).
-                if (MeshEditorSession.UseSpatialFillFallback)
-                {
-                    WeightPaintSymmetryUtility.ApplySpatiallyResampledDirectValues(values, included, false,
-                        data, group, _baseSnapshot, xMirrorGroup, xMirrorSnapshot, specs, blendMode, opacity);
-                }
-                else
-                {
-                    WeightPaintSymmetryUtility.ApplySymmetricDirectValues(values, included, false,
-                        group, _baseSnapshot, xMirrorGroup, xMirrorSnapshot, specs, blendMode, opacity);
-                }
-            }
+            WeightFill.Apply(session, data, group, values, included, false, sourceSigns, _snapshot, blendMode, opacity);
 
             session.MarkOverlayDirty();
         }

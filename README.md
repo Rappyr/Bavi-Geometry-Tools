@@ -1,6 +1,6 @@
 # Bavi-Geometry Tools
 
-Mesh tools for VRChat avatars inside the Unity editor. Copy body blendshapes onto clothing, transfer skin weights, and sculpt or edit meshes directly in the Scene view without overwriting your original model files.
+Copy your VRChat avatar's blendshapes and bone weights onto its outfits, and fix clipping, inside Unity. Sculpt or edit meshes directly in the Scene view without overwriting your original model files.
 
 **New to Bavi-Geometry Tools?** Read the [documentation](https://rappyr.github.io/Bavi-Geometry-Tools/) or open `Tools ▸ Bavi-Geometry ▸ Guide` in Unity.
 

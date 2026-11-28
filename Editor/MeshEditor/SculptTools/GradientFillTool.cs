@@ -21,8 +21,7 @@ namespace BaviGeometry.MeshEditor.SculptTools
         Vector3 _endWorld;
         Vector2 _startScreen;
         Vector2 _endScreen;
-        float[] _weightSnapshot; // weights at drag start, for subtractive Ctrl mode
-        Dictionary<VertexGroup, float[]> _mirrorSnapshots; // mirror group snapshots for Ctrl mode
+        WeightFill.Snapshot _snapshot; // the groups the fill may write, as they were at the press
 
         public void CancelDrag()
         {
@@ -80,21 +79,7 @@ namespace BaviGeometry.MeshEditor.SculptTools
                 _endLocal = _startLocal;
                 _startScreen = evt.mousePosition;
                 _endScreen = evt.mousePosition;
-                _weightSnapshot = (float[])group.Weights.Clone();
-                _mirrorSnapshots = null;
-                if (session.VertexGroups != null)
-                {
-                    int counterIdx = session.VertexGroups.FindCounterpartGroup(session.VertexGroups.ActiveIndex);
-                    if (counterIdx >= 0)
-                    {
-                        var cg = session.VertexGroups.Groups[counterIdx];
-                        if (!cg.IsLocked)
-                        {
-                            _mirrorSnapshots = new Dictionary<VertexGroup, float[]>
-                                { { cg, (float[])cg.Weights.Clone() } };
-                        }
-                    }
-                }
+                _snapshot = WeightFill.Take(session, group);
                 evt.Use();
                 sceneView.Repaint();
                 return;
@@ -183,41 +168,7 @@ namespace BaviGeometry.MeshEditor.SculptTools
                     : WeightPaintSymmetryUtility.ResolveDominantSide(values, session.SymmetryZ)
             };
 
-            var specs = WeightPaintSymmetryUtility.BuildSpecs(session, sourceSigns);
-            if (specs.Count == 0)
-            {
-                for (int w = 0; w < weldedCount; w++)
-                {
-                    if (!included[w]) continue;
-                    float baseWeight = _weightSnapshot != null ? _weightSnapshot[w] : group.Weights[w];
-                    group.SetWeight(w, WeightPaintBlendUtility.ComposeBrush(baseWeight, values[w], opacity, blendMode));
-                }
-            }
-            else
-            {
-                VertexGroup xMirrorGroup = WeightPaintSymmetryUtility.HasAxis(specs, 0)
-                    ? WeightPaintSymmetryUtility.ResolveXAxisMirrorGroup(session, group)
-                    : group;
-                float[] xMirrorSnapshot = WeightPaintSymmetryUtility.ResolveSnapshot(
-                    xMirrorGroup,
-                    group,
-                    _weightSnapshot,
-                    _mirrorSnapshots);
-
-                WeightPaintSymmetryUtility.RestoreSnapshots(group, _weightSnapshot, xMirrorGroup, xMirrorSnapshot);
-                // Unpaired points follow their mirror image here as in a stroke, or stay still (Unpaired Points, 2.0.85).
-                if (MeshEditorSession.UseSpatialFillFallback)
-                {
-                    WeightPaintSymmetryUtility.ApplySpatiallyResampledDirectValues(values, included, true,
-                        data, group, _weightSnapshot, xMirrorGroup, xMirrorSnapshot, specs, blendMode, opacity);
-                }
-                else
-                {
-                    WeightPaintSymmetryUtility.ApplySymmetricDirectValues(values, included, true,
-                        group, _weightSnapshot, xMirrorGroup, xMirrorSnapshot, specs, blendMode, opacity);
-                }
-            }
-
+            WeightFill.Apply(session, data, group, values, included, true, sourceSigns, _snapshot, blendMode, opacity);
             session.MarkOverlayDirty();
         }
 

@@ -11,6 +11,16 @@ namespace BaviGeometry.MeshEditor.SculptTools
         const float SpatialSampleEpsilon = 1e-6f;
         const int SpatialMinSupportSamples = 4;
 
+        /// <summary>
+        /// Which vertices a fill wrote into the painted group and which into its X partner, for the normalizing after it
+        /// (<see cref="WeightFill.Apply"/>).
+        /// </summary>
+        internal sealed class Writes
+        {
+            internal readonly HashSet<int> Own = new HashSet<int>();
+            internal readonly HashSet<int> Partner = new HashSet<int>();
+        }
+
         public static float ResolveDominantSide(float[] values, SymmetryMap map)
         {
             if (values == null || map == null || map.SideLabels == null)
@@ -123,7 +133,7 @@ namespace BaviGeometry.MeshEditor.SculptTools
         public static void ApplySymmetricDirectValues(float[] values, bool[] included, bool allowZeroValues,
             VertexGroup sourceGroup, float[] sourceSnapshot, VertexGroup xMirrorGroup,
             float[] xMirrorSnapshot, List<WeightPaintSymmetrySpec> specs, WeightBlendMode mode,
-            float opacity)
+            float opacity, Writes writes = null)
         {
             var appliedWrites = new HashSet<long>();
 
@@ -134,14 +144,21 @@ namespace BaviGeometry.MeshEditor.SculptTools
                 if (!IsCanonicalSourceVertex(w, specs)) continue;
 
                 ApplyVariants(0, w, 0, values[w], sourceGroup, sourceSnapshot,
-                    xMirrorGroup, xMirrorSnapshot, specs, mode, opacity, appliedWrites);
+                    xMirrorGroup, xMirrorSnapshot, specs, mode, opacity, appliedWrites, writes);
             }
         }
 
+        /// <summary>
+        /// The mirror for Unpaired Points ▸ Follow Their Mirror Image. A vertex on the other side takes the value of its exact
+        /// partner, as with Stay Still; only a vertex with no exact partner takes a value sampled around its mirror image
+        /// (2026-11-28, the owner: Line came out "significantly" different across X, Gradient subtly: every vertex on the
+        /// other side was sampled, a soft average over about six edges of the painted vertices around its image, so a Line's
+        /// mirror came out wider and softer and a Gradient's slightly off).
+        /// </summary>
         public static void ApplySpatiallyResampledDirectValues(float[] values, bool[] included,
             bool allowZeroValues, EditableMeshData data, VertexGroup sourceGroup,
             float[] sourceSnapshot, VertexGroup xMirrorGroup, float[] xMirrorSnapshot,
-            List<WeightPaintSymmetrySpec> specs, WeightBlendMode mode, float opacity)
+            List<WeightPaintSymmetrySpec> specs, WeightBlendMode mode, float opacity, Writes writes = null)
         {
             if (data == null || values == null || specs == null || specs.Count == 0)
                 return;
@@ -158,7 +175,7 @@ namespace BaviGeometry.MeshEditor.SculptTools
             if (sourceIndices.Count == 0)
             {
                 ApplySymmetricDirectValues(values, included, allowZeroValues,
-                    sourceGroup, sourceSnapshot, xMirrorGroup, xMirrorSnapshot, specs, mode, opacity);
+                    sourceGroup, sourceSnapshot, xMirrorGroup, xMirrorSnapshot, specs, mode, opacity, writes);
                 return;
             }
 
@@ -184,12 +201,17 @@ namespace BaviGeometry.MeshEditor.SculptTools
                     if (!allowZeroValues && values[w] < SpatialSampleEpsilon) continue;
 
                     ApplyTargetValue(w, 0, values[w], sourceGroup, sourceSnapshot,
-                        xMirrorGroup, xMirrorSnapshot, mode, opacity, appliedWrites: null);
+                        xMirrorGroup, xMirrorSnapshot, mode, opacity, appliedWrites: null, writes);
+                    // On the X plane both sides reach the vertex: the partner bone too, as the brush gives it.
+                    if (OnXPlane(specs, w))
+                        ApplyTargetValue(w, 1, values[w], sourceGroup, sourceSnapshot,
+                            xMirrorGroup, xMirrorSnapshot, mode, opacity, appliedWrites: null, writes);
                     continue;
                 }
 
                 Vector3 reflected = data.WeldedPositions[w];
                 int xParity = 0;
+                int driver = w;   // the exact partner chain, while every plane crossed has one
                 for (int i = 0; i < specs.Count; i++)
                 {
                     var side = GetSideLabel(specs[i], w);
@@ -204,6 +226,18 @@ namespace BaviGeometry.MeshEditor.SculptTools
                     reflected[specs[i].Axis] = -reflected[specs[i].Axis];
                     if (specs[i].Axis == 0)
                         xParity ^= 1;
+                    if (driver >= 0)
+                        driver = specs[i].Map != null ? specs[i].Map.GetMirror(driver) : -1;
+                }
+
+                if (driver >= 0)
+                {
+                    // An exact partner: its own value, as Stay Still writes it.
+                    if (included != null && !included[driver]) continue;
+                    if (!allowZeroValues && values[driver] < SpatialSampleEpsilon) continue;
+                    ApplyTargetValue(w, xParity, values[driver], sourceGroup, sourceSnapshot,
+                        xMirrorGroup, xMirrorSnapshot, mode, opacity, appliedWrites: null, writes);
+                    continue;
                 }
 
                 if (!TrySampleSpatialValue(reflected, values, data.WeldedPositions, sourceGrid,
@@ -211,8 +245,16 @@ namespace BaviGeometry.MeshEditor.SculptTools
                     continue;
 
                 ApplyTargetValue(w, xParity, sampledValue, sourceGroup, sourceSnapshot,
-                    xMirrorGroup, xMirrorSnapshot, mode, opacity, appliedWrites: null);
+                    xMirrorGroup, xMirrorSnapshot, mode, opacity, appliedWrites: null, writes);
             }
+        }
+
+        /// <summary>Whether <paramref name="weldedIndex"/> lies on the live X plane.</summary>
+        static bool OnXPlane(List<WeightPaintSymmetrySpec> specs, int weldedIndex)
+        {
+            for (int i = 0; i < specs.Count; i++)
+                if (specs[i].Axis == 0) return GetSideLabel(specs[i], weldedIndex) == VertexSide.Center;
+            return false;
         }
 
         static bool IsCanonicalSourceVertex(int weldedIndex, List<WeightPaintSymmetrySpec> specs)
@@ -240,10 +282,15 @@ namespace BaviGeometry.MeshEditor.SculptTools
             VertexGroup sourceGroup, float[] sourceSnapshot, VertexGroup xMirrorGroup,
             float[] xMirrorSnapshot, List<WeightPaintSymmetrySpec> specs, WeightBlendMode mode,
             float opacity,
-            HashSet<long> appliedWrites)
+            HashSet<long> appliedWrites, Writes writes)
         {
             ApplyTargetValue(weldedIndex, xParity, value, sourceGroup, sourceSnapshot,
-                xMirrorGroup, xMirrorSnapshot, mode, opacity, appliedWrites);
+                xMirrorGroup, xMirrorSnapshot, mode, opacity, appliedWrites, writes);
+            // On the X plane both sides reach the vertex: the partner bone too, as the brush gives it (2026-11-28; until
+            // then a vertex on the line took only the painted bone). Every copy (Y, Z) of it is checked as well.
+            if (OnXPlane(specs, weldedIndex))
+                ApplyTargetValue(weldedIndex, xParity ^ 1, value, sourceGroup, sourceSnapshot,
+                    xMirrorGroup, xMirrorSnapshot, mode, opacity, appliedWrites, writes);
 
             for (int i = nextSpecIndex; i < specs.Count; i++)
             {
@@ -260,7 +307,8 @@ namespace BaviGeometry.MeshEditor.SculptTools
                     specs,
                     mode,
                     opacity,
-                    appliedWrites);
+                    appliedWrites,
+                    writes);
             }
         }
 
@@ -295,7 +343,7 @@ namespace BaviGeometry.MeshEditor.SculptTools
         static void ApplyTargetValue(int weldedIndex, int xParity, float value,
             VertexGroup sourceGroup, float[] sourceSnapshot, VertexGroup xMirrorGroup,
             float[] xMirrorSnapshot, WeightBlendMode mode, float opacity,
-            HashSet<long> appliedWrites)
+            HashSet<long> appliedWrites, Writes writes = null)
         {
             if ((xParity & 1) == 1 && xMirrorGroup == NoMirror) return;
             bool useMirrorGroup = xMirrorGroup != null && xMirrorGroup != sourceGroup && (xParity & 1) == 1;
@@ -305,6 +353,7 @@ namespace BaviGeometry.MeshEditor.SculptTools
 
             if (appliedWrites != null && !appliedWrites.Add(key))
                 return;
+            if (writes != null) (useMirrorGroup ? writes.Partner : writes.Own).Add(weldedIndex);
 
             float baseWeight = targetSnapshot != null && (uint)weldedIndex < (uint)targetSnapshot.Length
                 ? targetSnapshot[weldedIndex]
