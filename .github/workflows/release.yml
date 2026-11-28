@@ -45,11 +45,12 @@ jobs:
       - name: Build GeometrySolvers.dll
         shell: pwsh
         run: |
-          cmake -S "NativePlugins~/GeometrySolvers" -B build -G "Visual Studio 17 2022" -A x64
+          $build = Join-Path $env:RUNNER_TEMP "gs-build"   # outside the checkout: the checks below read every file in it
+          cmake -S "NativePlugins~/GeometrySolvers" -B $build -G "Visual Studio 17 2022" -A x64
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build build --config Release --target GeometrySolvers --parallel
+          cmake --build $build --config Release --target GeometrySolvers --parallel
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Copy-Item build/bin/Release/GeometrySolvers.dll Plugins/x86_64/GeometrySolvers.dll -Force
+          Copy-Item (Join-Path $build "bin/Release/GeometrySolvers.dll") Plugins/x86_64/GeometrySolvers.dll -Force
 
       # The DLL loads, and reports the version of the source it was built from (CMakeLists.txt's project() line).
       - name: Load it and read its version
