@@ -1,6 +1,12 @@
-# Bavi-Geometry Tools
+![Bavi-Geometry Tools: copy your avatar's blendshapes and bone weights onto its outfits, and fix clipping, inside Unity](https://raw.githubusercontent.com/Rappyr/Bavi-Geometry-Tools/main/.github/media/banner.png)
 
 Copy your VRChat avatar's blendshapes and bone weights onto its outfits, and fix clipping, inside Unity. Sculpt or edit meshes directly in the Scene view without overwriting your original model files.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Rappyr/Bavi-Geometry-Tools/main/.github/media/advanced-shape-transfer-viewer.gif" alt="Advanced Shape Transfer's Viewer on View: Clipping, switching from the outfit as it is to the generated result">
+  <br>
+  <em><b>Advanced Shape Transfer</b>'s Viewer on <b>View: Clipping</b>: the body pokes through the outfit as it is (<b>Current Mesh</b>); the transferred result (<b>Generated</b>) follows the body without clipping.</em>
+</p>
 
 **New to Bavi-Geometry Tools?** Read the [documentation](https://rappyr.github.io/Bavi-Geometry-Tools/) or open `Tools ▸ Bavi-Geometry ▸ Guide` in Unity.
 
@@ -85,9 +91,9 @@ Questions? Ask in [Discussions](https://github.com/Rappyr/Bavi-Geometry-Tools/di
 
 ## Where the DLL comes from
 
-`GeometrySolvers.dll` is compiled by GitHub Actions from the C++ source in [`NativePlugins~/`](NativePlugins~/README.md), once per change to that source, and GitHub signs a build attestation for it. Every release ships that same recorded build ([`NativePlugins~/DLL-BUILD.txt`](NativePlugins~/DLL-BUILD.txt)), checked against the source and the attestation. To check a copy (for example `Plugins/x86_64/GeometrySolvers.dll` from the release zip), run `gh attestation verify GeometrySolvers.dll -R Rappyr/Bavi-Geometry-Tools`.
+`GeometrySolvers.dll` is compiled by GitHub Actions from the C++ source in [`NativePlugins~/`](https://github.com/Rappyr/Bavi-Geometry-Tools/blob/main/NativePlugins~/README.md), once per change to that source, and GitHub signs a build attestation for it. Every release ships that same recorded build ([`NativePlugins~/DLL-BUILD.txt`](https://github.com/Rappyr/Bavi-Geometry-Tools/blob/main/NativePlugins~/DLL-BUILD.txt)), checked against the source and the attestation. To check a copy (for example `Plugins/x86_64/GeometrySolvers.dll` from the release zip), run `gh attestation verify GeometrySolvers.dll -R Rappyr/Bavi-Geometry-Tools`.
 
-To compile it yourself, you need Windows 10/11 (64-bit), Visual Studio 2022 (*Desktop development with C++*), and CMake 3.15+. See [NativePlugins~/README.md](NativePlugins~/README.md).
+To compile it yourself, you need Windows 10/11 (64-bit), Visual Studio 2022 (*Desktop development with C++*), and CMake 3.15+. See [NativePlugins~/README.md](https://github.com/Rappyr/Bavi-Geometry-Tools/blob/main/NativePlugins~/README.md).
 
 ## License and credits
 
