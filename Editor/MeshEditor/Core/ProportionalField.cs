@@ -48,6 +48,8 @@ namespace BaviGeometry.MeshEditor.Core
             public uint SelectionCounter;
             /// <summary>The carry map of each live mirror plane, null where the plane is not live.</summary>
             public CarryMap CarryX, CarryY, CarryZ;
+            /// <summary>Connected Only: which piece each live plane's mirror may move (MirrorPieces), null otherwise.</summary>
+            public MirrorPieces PiecesX, PiecesY, PiecesZ;
             /// <summary>Bind positions the mirror images are placed from, and their version.</summary>
             public Vector3[] Bind;
             public int BindVersion;
@@ -64,6 +66,7 @@ namespace BaviGeometry.MeshEditor.Core
         readonly Footprint _direct = new Footprint();
         readonly Footprint[] _carried = { new Footprint(), new Footprint(), new Footprint() };
         readonly CarryMap[] _carriedBy = new CarryMap[3];
+        readonly MirrorPieces[] _piecesBy = new MirrorPieces[3];
         readonly List<int> _sources = new List<int>();
 
         // Connected Only: the selection by piece, in ascending piece, each ascending; one piece's measure.
@@ -129,7 +132,10 @@ namespace BaviGeometry.MeshEditor.Core
             // The same picture under a newer rest: the field is current for it, so the newer rest
             // is remembered (else a later picture change under that rest would measure again).
             if (!measure && inputs.PictureVersion == _pictureVersion) _restVersion = inputs.RestVersion;
-            bool images = measure || inputs.ImagesVersion != _imagesVersion
+            bool pieces = !ReferenceEquals(inputs.PiecesX, _piecesBy[0])
+                || !ReferenceEquals(inputs.PiecesY, _piecesBy[1])
+                || !ReferenceEquals(inputs.PiecesZ, _piecesBy[2]);
+            bool images = measure || pieces || inputs.ImagesVersion != _imagesVersion
                 || !ReferenceEquals(inputs.ImagesX, _imagesOf[0])
                 || !ReferenceEquals(inputs.ImagesY, _imagesOf[1])
                 || !ReferenceEquals(inputs.ImagesZ, _imagesOf[2]);
@@ -157,6 +163,9 @@ namespace BaviGeometry.MeshEditor.Core
                 Cutoff = cutoff;
                 Measures++;
             }
+            _piecesBy[0] = inputs.PiecesX;
+            _piecesBy[1] = inputs.PiecesY;
+            _piecesBy[2] = inputs.PiecesZ;
             if (images)
             {
                 MeasureImages(in inputs, connected);
@@ -178,7 +187,7 @@ namespace BaviGeometry.MeshEditor.Core
             {
                 if (_carriedBy[axis] != null)
                 {
-                    MirrorCarry.Carry(_direct, _carriedBy[axis], _carried[axis]);
+                    MirrorCarry.Carry(_direct, _carriedBy[axis], _carried[axis], _connected ? _piecesBy[axis] : null);
                     // The images after the pairs, ascending receiver. An image's receiver is unpaired,
                     // so it is never also a pair's receiver.
                     Footprint weighed = _imagesWeighed[axis];
@@ -274,10 +283,11 @@ namespace BaviGeometry.MeshEditor.Core
             if (!connected)
             {
                 _sourceTree.Build(inputs.Picture, _sources);
+                BoxOf(inputs.Picture, _sources, out Vector3 min, out Vector3 max);
                 for (int axis = 0; axis < 3; axis++)
                 {
                     ImagePlacement placed = _imagesOf[axis];
-                    if (placed != null && placed.LiveCount > 0) placed.MeasureToSources(_sourceTree, Cutoff, _imagesMeasured[axis]);
+                    if (placed != null && placed.LiveCount > 0) placed.MeasureToSources(_sourceTree, Cutoff, _imagesMeasured[axis], min, max);
                 }
                 return;
             }
@@ -285,15 +295,61 @@ namespace BaviGeometry.MeshEditor.Core
             foreach (var group in _sourcesByPiece)
             {
                 _sourceTree.Build(inputs.Picture, group.Value);
+                BoxOf(inputs.Picture, group.Value, out Vector3 min, out Vector3 max);
                 for (int axis = 0; axis < 3; axis++)
                 {
                     ImagePlacement placed = _imagesOf[axis];
-                    if (placed != null && placed.LiveCount > 0) placed.MeasureToSources(_sourceTree, Cutoff, _imagesMeasured[axis], inputs.Piece, group.Key);
+                    if (placed != null && placed.LiveCount > 0)
+                        placed.MeasureToSources(_sourceTree, Cutoff, _imagesMeasured[axis], min, max, inputs.Piece, group.Key, _piecesBy[axis]);
                 }
             }
-            // In receiver order, as one pass gives (each receiver has one image per plane).
+            // In receiver order, as one pass gives, and one entry per receiver: Connected Only's own-frame fallback
+            // (ImagePlacement.MayFallBack) can measure a receiver in its own piece's group as well as in its anchor's
+            // (the cold review, 2026-11-29); the nearer one is kept.
             if (_sourcesByPiece.Count > 1)
-                for (int axis = 0; axis < 3; axis++) _imagesMeasured[axis].SortByWelded();
+                for (int axis = 0; axis < 3; axis++)
+                {
+                    _imagesMeasured[axis].SortByWelded();
+                    KeepNearestPerReceiver(_imagesMeasured[axis]);
+                }
+        }
+
+        /// <summary>Sorted by receiver: where a receiver is listed more than once, only its nearest entry stays.</summary>
+        static void KeepNearestPerReceiver(Footprint f)
+        {
+            int kept = 0;
+            for (int i = 0; i < f.Count; i++)
+            {
+                if (kept > 0 && f.Welded[kept - 1] == f.Welded[i])
+                {
+                    if (f.DistanceWorld[i] < f.DistanceWorld[kept - 1])
+                    {
+                        f.DistanceWorld[kept - 1] = f.DistanceWorld[i];
+                        f.Weight[kept - 1] = f.Weight[i];
+                        f.Source[kept - 1] = f.Source[i];
+                    }
+                    continue;
+                }
+                f.Welded[kept] = f.Welded[i];
+                f.DistanceWorld[kept] = f.DistanceWorld[i];
+                f.Weight[kept] = f.Weight[i];
+                f.Source[kept] = f.Source[i];
+                kept++;
+            }
+            f.Count = kept;
+        }
+
+        /// <summary>The box round <paramref name="sources"/> where they are drawn: an image farther than the cutoff from it is near none of them.</summary>
+        static void BoxOf(Vector3[] picture, List<int> sources, out Vector3 min, out Vector3 max)
+        {
+            min = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
+            max = new Vector3(float.MinValue, float.MinValue, float.MinValue);
+            foreach (int s in sources)
+            {
+                Vector3 p = picture[s];
+                min = Vector3.Min(min, p);
+                max = Vector3.Max(max, p);
+            }
         }
     }
 }

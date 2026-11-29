@@ -31,6 +31,7 @@ namespace BaviGeometry.MeshEditor.Core
             public int SplitOffset;
             public MeshEditOwner Owner;       // null with one mesh
             public bool UnposedRead, UnposedUsable;
+            public bool KnownUnposed;         // no posed skin is drawn for it (P off, or no provider): one frame draws it
             public Matrix4x4 UnposedInverse;
             public Matrix4x4[] Single;        // per bone index: the inverse of that bone's frame alone, where SingleState is 1
             public sbyte[] SingleState;       // 0 not yet worked out, 1 usable, 2 not
@@ -56,6 +57,8 @@ namespace BaviGeometry.MeshEditor.Core
                     one.Weights = weights;
                     one.BoneFrames = frames;
                 }
+                // Drawn posed but its skin not read: not known to be one frame (TryEditToWorld then declines).
+                one.KnownUnposed = one.Weights == null && !session.SkinnedDisplayActive;
                 _meshes = new[] { one };
                 return;
             }
@@ -79,6 +82,7 @@ namespace BaviGeometry.MeshEditor.Core
                     mesh.Weights = weights;
                     mesh.BoneFrames = frames;
                 }
+                mesh.KnownUnposed = provider == null;
                 _meshes[o] = mesh;
             }
         }
@@ -162,6 +166,60 @@ namespace BaviGeometry.MeshEditor.Core
             }
             return InverseOfFrame(mesh, bw, out worldToEdit);
         }
+
+        /// <summary>
+        /// The frame that draws split vertex <paramref name="split"/> (edit space to world), as
+        /// MeshEditorSession.UsableEditToWorldOfSplit gives it when that frame is usable, for placing a mirror image
+        /// (ImagePlacement). For a posed mesh: its blend times the mesh's edit-to-local, field by field as
+        /// ComputeVertexEditToWorld. False when the mesh is not posed (then <paramref name="unposedMesh"/> names it, so
+        /// the caller can ask the session once for that mesh's one frame), when the frame is unusable, or when nothing
+        /// was read (<paramref name="unposedMesh"/> -1): then ask the session, whose rule decides the fallback.
+        /// </summary>
+        internal bool TryEditToWorld(int split, out Matrix4x4 editToWorld, out int unposedMesh)
+        {
+            editToWorld = default;
+            unposedMesh = -1;
+            MeshSkin mesh = MeshOfSplit(split, out int local);
+            if (mesh == null) return false;
+            if (mesh.Weights == null)
+            {
+                // One frame for the whole mesh only when no posed skin is drawn for it; a skin that could not be read
+                // leaves every vertex to the session (the cold review, 2026-11-29).
+                if (mesh.KnownUnposed)
+                    unposedMesh = _splitOwners != null && (uint)split < (uint)_splitOwners.Length ? _splitOwners[split] : 0;
+                return false;
+            }
+            if ((uint)local >= (uint)mesh.Weights.Length) return false;
+            Matrix4x4 skin = Blend(mesh.Weights[local], mesh.BoneFrames);
+            if (!mesh.EditIsLocal) skin = skin * mesh.EditToLocal;
+            if (!SkinFrameGuard.IsInvertible(skin)) return false;
+            editToWorld = skin;
+            return true;
+        }
+
+        /// <summary>
+        /// An upper bound on how far any frame of this press stretches a bind-space offset: the largest Frobenius norm
+        /// of a bone frame's 3x3 part (a blend of frames with weights summing to 1 stretches no more), times the
+        /// mesh's edit-to-local; <paramref name="unposed"/> for a mesh that is not posed. At least 1e-6.
+        /// </summary>
+        internal float StretchBound(float unposed)
+        {
+            float bound = unposed;
+            if (_meshes != null)
+                foreach (MeshSkin mesh in _meshes)
+                {
+                    if (mesh?.BoneFrames == null || mesh.Weights == null) continue;
+                    float local = mesh.EditIsLocal ? 1f : Frobenius(mesh.EditToLocal);
+                    float largest = 0f;
+                    foreach (Matrix4x4 f in mesh.BoneFrames) largest = Mathf.Max(largest, Frobenius(f));
+                    bound = Mathf.Max(bound, largest * local);
+                }
+            return Mathf.Max(bound, 1e-6f);
+        }
+
+        static float Frobenius(in Matrix4x4 m)
+            => Mathf.Sqrt(m.m00 * m.m00 + m.m01 * m.m01 + m.m02 * m.m02 + m.m10 * m.m10 + m.m11 * m.m11 + m.m12 * m.m12
+                          + m.m20 * m.m20 + m.m21 * m.m21 + m.m22 * m.m22);
 
         static bool InverseOfFrame(MeshSkin mesh, in BoneWeight bw, out Matrix4x4 worldToEdit)
         {

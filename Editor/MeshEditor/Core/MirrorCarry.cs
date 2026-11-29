@@ -18,8 +18,10 @@ namespace BaviGeometry.MeshEditor.Core
         /// receiver of each direct entry, with the entry's weight and distance, its
         /// <see cref="Footprint.Source"/> the driver. Order: direct entry order, then ascending
         /// receiver. A centre vertex drives itself, so it appears in both parts with one weight.
+        /// With <paramref name="pieces"/> (Connected Only) a receiver on another piece than its driver's
+        /// takes the weight only when its piece is the driver's mirror image (<see cref="MirrorPieces"/>).
         /// </summary>
-        internal static void Carry(Footprint direct, CarryMap map, Footprint into)
+        internal static void Carry(Footprint direct, CarryMap map, Footprint into, MirrorPieces pieces = null)
         {
             into.Clear();
             if (map == null) return;
@@ -34,6 +36,7 @@ namespace BaviGeometry.MeshEditor.Core
                 float distance = direct.DistanceWorld[i];
                 for (int k = offsets[d]; k < offsets[d + 1]; k++)
                 {
+                    if (pieces != null && !pieces.MirrorsVertex(d, receivers[k])) continue;
                     into.Add(receivers[k], distance, weight, d);
                 }
             }

@@ -1,0 +1,27 @@
+# What the VPM zip and the .unitypackage contain; nothing else ships. Build Release copies only these
+# (release_checks.py --stage), the export counts them the same way, and the release checks stop on:
+#   - an item at the repository's root that is neither "ship" nor "keep" (a new folder is a decision, not a default),
+#   - a file under a shipped folder that matches none of that folder's patterns (never left out silently),
+#   - a file without its .meta, or a .meta without its file; a link in a shipped page to a file that does not ship.
+# Each shipped file's and folder's .meta ships with it. A pattern without "/" matches a file name anywhere in the folder.
+#
+# ship <path> [patterns]   a folder ends in "/"; a file needs no pattern
+# keep <path>              stays in the repository only (on GitHub, at the release's tag)
+
+ship Editor/        *.cs *.asmdef *.shader *.compute *.hlsl *.cginc
+ship Runtime/       *.cs *.asmdef
+ship Native/        *.cs *.asmdef
+ship Plugins/       x86_64/GeometrySolvers.dll x86_64/GeometrySolvers.THIRD-PARTY-NOTICES.md
+ship BlenderAddon/  bavi_blender_import.py README.md
+ship package.json
+ship LICENSE.md
+ship README.md
+ship CHANGELOG.md
+
+keep .git/
+keep .github/
+keep .gitattributes
+keep .gitignore
+keep Documentation~/
+keep NativePlugins~/
+keep site/

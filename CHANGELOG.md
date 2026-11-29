@@ -3,6 +3,51 @@
 Changes to Bavi-Geometry that users notice, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.1.2] - 2026-11-29
+
+**Updating is highly recommended: this release fixes the Mesh Editor's symmetry.** An unnoticed change made before
+2.1.0 stopped asymmetric details from being mirrored correctly. On a mesh that is not an exact mirror (an asymmetric
+outfit, a model exported slightly off center), the mirrored side moved the wrong points, missed some, or was not
+painted at all.
+
+### Fixed
+
+- Mesh Editor, symmetry (Grab, Elastic Grab, Undo Brush, Shape Erase, Shape Smooth, the weight brushes and
+  proportional editing): the mirrored side now moves exactly where the mirror image of the stroke lands. Before, a
+  point without an exact partner took the nearest point within half an edge, which tore, creased, skipped points or
+  made spikes. A part with nothing across the center line (one strap of a pair, a pocket) now follows the stroke.
+  Where the brush and its mirror overlap on the center line, they average (Center Line Soft); Undo Brush and Shape
+  Erase take the stronger side once.
+- Mesh Editor, Connected Only with symmetry on (Grab, Elastic Grab, proportional editing): the mirror no longer moves
+  other parts. A chain or tie lying on a shirt moved bits of the shirt around it, which looked spiky. The mirror now
+  moves only the part pressed and its mirror image (a left strap moves the right strap).
+- Gradient and Line Fill with symmetry: a point without an exact partner takes the fill's value at its mirror image.
+  With several meshes, the side you press decides for every mesh, so a separate mesh on the other side (the second
+  leg strap) takes the mirror instead of the fill as drawn. Flood Fill finds the mirrored island at the clicked
+  point's mirror image, and only fills an island that mirrors the clicked one.
+- Weight painting over several meshes: a mesh without the painted group (a strap weighted only to its own leg) was
+  skipped by every weight tool except Draw, its mirrored half included. **Add missing bone groups** (Mesh Editor
+  Settings, on by default) now works for every weight tool: Draw, Smooth, Average, Smooth All, Restore, Gradient,
+  Line and Flood Fill. With Symmetry X it also adds the partner bone's group, on one mesh too. Ctrl+Z removes the
+  groups it added and Ctrl+Y brings them back; a group taken back no longer marks a mesh as changed.
+- Average and Average All over several meshes now average everything under the brush, not each mesh on its own: a
+  strap lying on the body blends with the body. Average All gives a mesh the bones it lacks (when its skin lists
+  them), so the strap can take the body's blend.
+- Paint Restore takes a group that was added after the restore point back to zero, so the mesh's own bones come back
+  with Auto-normalize on.
+- The "Pose not mirrored" note can judge meshes that have few exactly mirrored points.
+
+### Changed
+
+- Paint Restore restores every unlocked bone group under the brush, so Auto-normalize no longer fights it (a lone 1
+  left by a fill used to stay). Shift+Restore restores only the painted group. With a mask painted it is the other
+  way round, as before.
+- Select Mirror and the vertex group commands Flip, Mirror Across and Copy Mirrored pair only points that mirror
+  exactly. On a mesh that is not an exact mirror, a point without an exact partner keeps its selection or its weights.
+- The package no longer carries the documentation's pages and pictures (`Documentation~`): Documentation… opens the
+  website's page, https://rappyr.github.io/Bavi-Geometry-Tools/, also when offline (before, offline opened a local
+  copy without the videos).
+
 ## [2.1.1] - 2026-11-28
 
 ### Fixed

@@ -29,6 +29,12 @@ namespace BaviGeometry.MeshEditor.SculptTools
         {
             _isDragging = false;
             _targetWelded = System.Array.Empty<Vector3>();
+            _gatherStamp = System.Array.Empty<int>();
+            _gatherSlot = System.Array.Empty<int>();
+            _gatheredWelded.Clear();
+            _gatheredWelded.Capacity = 0;
+            _gatheredWeight.Clear();
+            _gatheredWeight.Capacity = 0;
             _reach.Drop();
         }
 
@@ -169,28 +175,55 @@ namespace BaviGeometry.MeshEditor.SculptTools
             // side is a mesh question, so it is the point's bind position at the press.
             float sideSign = sideLock && _reach.BindPointOf(hit, data).x < 0f ? -1f : 1f;
 
-            // The direct part, then each carried part: the order the old per-centre passes ran in.
-            BlendTowardTargets(data, _reach.Direct, mask, strength, sideLock, sideSign, sideMap);
+            // Each vertex once, at the stronger of its parts: the direct part and each carried one (2026-11-29, as
+            // Shape Smooth gathers them). Until then each part was applied in turn, so where the brush and its mirror
+            // overlap, on the center line, a vertex was erased by both: about twice as hard as anywhere else.
+            int n = data.Weld.WeldedCount;
+            if (_gatherStamp.Length < n) { _gatherStamp = new int[n]; _gatherSlot = new int[n]; _gatherGeneration = 0; }
+            if (++_gatherGeneration == int.MaxValue) { System.Array.Clear(_gatherStamp, 0, _gatherStamp.Length); _gatherGeneration = 1; }
+            _gatheredWelded.Clear();
+            _gatheredWeight.Clear();
+            Gather(_reach.Direct);
             for (int axis = 0; axis < 3; axis++)
             {
                 Footprint carried = _reach.Carried(axis);
-                if (carried != null) BlendTowardTargets(data, carried, mask, strength, sideLock, sideSign, sideMap);
+                if (carried != null) Gather(carried);
             }
-            ApplyTick(session, data);
-        }
-
-        void BlendTowardTargets(EditableMeshData data, Footprint part, float[] mask, float strength,
-            bool sideLock, float sideSign, SymmetryMap sideMap)
-        {
-            for (int i = 0; i < part.Count; i++)
+            for (int i = 0; i < _gatheredWelded.Count; i++)
             {
-                int w = part.Welded[i];
+                int w = _gatheredWelded[i];
                 if (sideLock && !SculptAxisLock.IsOnBrushSide(w, sideSign, 0, data, sideMap)) continue;
-                float wt = part.Weight[i];
+                float wt = _gatheredWeight[i];
                 if (mask != null && (uint)w < (uint)mask.Length) wt *= mask[w];
                 if (wt < FootprintMeasure.MinFalloff) continue;
                 data.WeldedPositions[w] = Vector3.Lerp(data.WeldedPositions[w], _targetWelded[w], wt * strength);
                 data.MarkDisplayVertexDirty(w);
+            }
+            ApplyTick(session, data);
+        }
+
+        // One weight per vertex per tick, the largest of its parts (ApplyErase).
+        int[] _gatherStamp = System.Array.Empty<int>(), _gatherSlot = System.Array.Empty<int>();
+        int _gatherGeneration;
+        readonly System.Collections.Generic.List<int> _gatheredWelded = new System.Collections.Generic.List<int>();
+        readonly System.Collections.Generic.List<float> _gatheredWeight = new System.Collections.Generic.List<float>();
+
+        void Gather(Footprint part)
+        {
+            for (int i = 0; i < part.Count; i++)
+            {
+                int w = part.Welded[i];
+                float wt = part.Weight[i];
+                if (_gatherStamp[w] == _gatherGeneration)
+                {
+                    int slot = _gatherSlot[w];
+                    if (wt > _gatheredWeight[slot]) _gatheredWeight[slot] = wt;
+                    continue;
+                }
+                _gatherStamp[w] = _gatherGeneration;
+                _gatherSlot[w] = _gatheredWelded.Count;
+                _gatheredWelded.Add(w);
+                _gatheredWeight.Add(wt);
             }
         }
 

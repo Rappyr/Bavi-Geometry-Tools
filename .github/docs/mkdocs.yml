@@ -1,5 +1,5 @@
 # The documentation website (GitHub Pages): https://rappyr.github.io/Bavi-Geometry-Tools/
-# Built from the same pages users get in the package (Documentation~/) by .github/workflows/docs.yml.
+# Built from Documentation~/ by .github/workflows/docs.yml. The package download leaves that folder out (release.yml).
 # Here, not at the repository's root: Unity would import a file there and want a .meta for it.
 # Local preview: pip install mkdocs-material, then: mkdocs serve -f .github/docs/mkdocs.yml
 site_name: Bavi-Geometry Tools

@@ -516,7 +516,7 @@ namespace BaviGeometry.MeshEditor.UI.Shortcuts
             Fixed("fixed.path", "Shortest path / fill region", KeyCombo.None, "On an element that is not selected",
                 keys: () => "Ctrl+click / Ctrl+Shift+click");
             Fixed("fixed.pushPull", "Push or pull along the surface", KeyCombo.None, "Grab, Elastic Grab", keys: () => "Ctrl+drag");
-            Fixed("fixed.paintModifiers", "Subtract / all groups", KeyCombo.None, "The weight tools; Shift for Paint Smooth, Paint Average and Paint Restore", keys: () => "Ctrl+drag / Shift+drag");
+            Fixed("fixed.paintModifiers", "Subtract / all groups", KeyCombo.None, "The weight tools; Shift for Paint Smooth and Paint Average. Paint Restore restores every unlocked bone group, Shift the painted group only (a mask painted: the other way round)", keys: () => "Ctrl+drag / Shift+drag");
             Fixed("fixed.separatePanel", "Run an item / move / run / close", KeyCombo.None, "The Separate or Duplicate panel",
                 keys: () => "1-5 / Up, Down / Enter / Esc or P");
         }

@@ -8,7 +8,8 @@ namespace BaviGeometry.MeshEditor.SculptTools
 {
     /// <summary>
     /// THE WEIGHT BRUSHES: Draw, Smooth, Average, Smooth All (also Smooth with Shift), Average All
-    /// (Average with Shift, 2026-11-22), Restore and Restore All (Restore with Shift). One
+    /// (Average with Shift, 2026-11-22), Restore (every bone group it touches since 2026-11-29; the
+    /// active group alone with Shift, see <see cref="RestoresAllBones"/>). One
     /// instance per mode; with several meshes, one per mode
     /// per mesh, each run inside its mesh's own view (MeshEditorSceneViewHandler.Owners.cs).
     ///
@@ -52,7 +53,7 @@ namespace BaviGeometry.MeshEditor.SculptTools
         const float DefaultBrushDeltaTime = 1f / 60f;
 
         readonly WeightPaintMode _mode;
-        WeightPaintMode _effectiveMode; // resolved per-stroke (Smooth + Shift => SmoothAll, Restore + Shift => RestoreAll)
+        WeightPaintMode _effectiveMode; // resolved per-stroke (Smooth + Shift => SmoothAll); Restore's groups: RestoresAllBones
         internal bool IsDragging => _isDragging;
         bool _isDragging;
 
@@ -67,7 +68,7 @@ namespace BaviGeometry.MeshEditor.SculptTools
         bool _measuresTheReach;
 
         // Restore brush: reference weights to revert toward. _restoreSnapshot is
-        // the active group's reference; _restoreAllSnapshots (Shift+Restore) is
+        // the active group's reference; _restoreAllSnapshots (every bone group: RestoresAllBones) is
         // the whole name-keyed dictionary. Both come from session.PaintRestoreSnapshots, and so
         // does the X counterpart's own reference, looked up at its pass (RestoreReferenceOf).
         float[] _restoreSnapshot;
@@ -169,7 +170,7 @@ namespace BaviGeometry.MeshEditor.SculptTools
         // surface, raycast once by the dispatcher for the reach. Either way it only says that the
         // cursor is on the surface: the dispatcher has already measured.
 
-        /// <summary>The press. Shift turns Smooth into Smooth All, Average into Average All and Restore into Restore All.</summary>
+        /// <summary>The press. Shift turns Smooth into Smooth All and Average into Average All; for Restore see <see cref="RestoresAllBones"/>.</summary>
         internal void Press(MeshEditorSession session, BVHHit hit, bool shift, bool ctrl, double now)
         {
             if (!HasPaintableGroup(session)) return;
@@ -247,8 +248,8 @@ namespace BaviGeometry.MeshEditor.SculptTools
 
         /// <summary>
         /// This stroke writes every unlocked bone group: Smooth All (the tool, or Smooth pressed
-        /// with Shift), Average All (Average pressed with Shift) or Restore All (Restore pressed
-        /// with Shift, with a reference to restore to).
+        /// with Shift), Average All (Average pressed with Shift) or Restore of every bone group
+        /// (<see cref="RestoresAllBones"/>, with a reference to restore to).
         /// </summary>
         bool WritesAllBones => _effectiveMode == WeightPaintMode.SmoothAll
             || _effectiveMode == WeightPaintMode.AverageAll
@@ -256,6 +257,9 @@ namespace BaviGeometry.MeshEditor.SculptTools
 
         /// <summary>A stroke is running and has reached this mesh at least once.</summary>
         internal bool StrokeReached => _isDragging && _strokeReached;
+
+        /// <summary>The running stroke's mode (Average pressed with Shift is Average All): the dispatcher pools its averages.</summary>
+        internal WeightPaintMode EffectiveMode => _effectiveMode;
 
         void ClearStrokeState()
         {
@@ -314,7 +318,7 @@ namespace BaviGeometry.MeshEditor.SculptTools
 
             // Shift+LMB in Smooth mode => smooth all bone groups
             // Shift+LMB in Average mode => average all bone groups (2026-11-22)
-            // Shift+LMB in Restore mode => restore all bone groups
+            // Restore: every bone group it touches, Shift the active group alone (RestoresAllBones, 2026-11-29)
             _effectiveMode = _mode;
             if (_mode == WeightPaintMode.Smooth && shift)
                 _effectiveMode = WeightPaintMode.SmoothAll;
@@ -343,13 +347,13 @@ namespace BaviGeometry.MeshEditor.SculptTools
                 // Restore mode: read reference from session (name-keyed).
                 if (session.PaintRestoreSnapshots != null)
                 {
-                    if (shift && session.VertexGroups != null)
+                    if (RestoresAllBones(group, shift) && session.VertexGroups != null)
                     {
                         _restoreAllSnapshots = session.PaintRestoreSnapshots;
                     }
-                    else if (session.PaintRestoreSnapshots.TryGetValue(group.Name, out var snap))
+                    else
                     {
-                        _restoreSnapshot = snap;
+                        _restoreSnapshot = RestoreReferenceOf(session, group);
                     }
                 }
             }
@@ -358,6 +362,17 @@ namespace BaviGeometry.MeshEditor.SculptTools
             _lastCtrlHeld = ctrl;
             ApplyPaint(session, parts, ctrl, ConsumePaintDeltaTime(now));
         }
+
+        /// <summary>
+        /// Does a Restore press put back every unlocked bone group it touches, or only the active group (and, across X, its
+        /// partner)? The owner (2026-11-29): Restore should restore "the entirety of what it touches ... unless very
+        /// intentionally used in a single group because otherwise normalization will be combatting you": restoring one
+        /// bone while Auto-normalize keeps the vertex summing to 1 could not take back weight a fill or a stroke gave it
+        /// (a lone 1 stayed). So with a bone group active, Restore restores every bone group and Shift the active one
+        /// alone; with a mask or another non-bone group active, Restore restores that group and Shift the bones, as before.
+        /// </summary>
+        internal static bool RestoresAllBones(VertexGroup active, bool shift)
+            => active != null && active.Type == VertexGroupType.Bone ? !shift : shift;
 
         void DragWith(MeshEditorSession session, WeightParts parts, bool ctrl, double now)
         {
@@ -482,7 +497,7 @@ namespace BaviGeometry.MeshEditor.SculptTools
 
             if (_effectiveMode == WeightPaintMode.Restore && _restoreAllSnapshots != null)
             {
-                // Shift+Restore: restore all bone groups toward their pre-stroke
+                // Restore of every bone group (RestoresAllBones): restore all bone groups toward their pre-stroke
                 // snapshots. Resolve the live VertexGroup objects whose names are
                 // in the (name-keyed) snapshot dictionary.
                 var restoreGroups = new List<VertexGroup>();
@@ -490,9 +505,9 @@ namespace BaviGeometry.MeshEditor.SculptTools
                 {
                     foreach (var g in session.VertexGroups.Groups)
                     {
+                        // A bone group missing from the reference was added after it, at zero (RestoreReferenceOf).
                         if (g != null && g.Type == VertexGroupType.Bone && !g.IsLocked
-                            && !string.IsNullOrEmpty(g.Name)
-                            && _restoreAllSnapshots.ContainsKey(g.Name))
+                            && !string.IsNullOrEmpty(g.Name))
                             restoreGroups.Add(g);
                     }
                 }
@@ -551,30 +566,10 @@ namespace BaviGeometry.MeshEditor.SculptTools
                 // |---|---|
                 // | The mirror into the active group itself (Y, Z; X for a center bone, its own mirror) | Merged with the direct part: each vertex once, at the stronger of its two strengths, as by one brush |
                 // | The X mirror into the active bone's partner | Painted into the partner, as before; where both sides reach a vertex, the two bones are normalized together (both kept, the others make room) |
-                VertexGroup pairGroup = null;
-                Footprint pairPart = null;
-                _ownGroupParts.Clear();
-                for (int axis = 0; axis < 3; axis++)
-                {
-                    Footprint carried = parts.Carried(axis);
-                    if (carried == null) continue;
-                    if (axis == 0)
-                    {
-                        // A bone on one side with no partner (a pocket, a bag strap): the mirrored part paints nothing.
-                        int counterIdx = session.VertexGroups.MirrorGroupIndex(session.VertexGroups.ActiveIndex);
-                        if (counterIdx < 0) continue;
-                        if (counterIdx != session.VertexGroups.ActiveIndex)
-                        {
-                            pairGroup = session.VertexGroups.Groups[counterIdx];
-                            pairPart = carried;
-                            continue;
-                        }
-                    }
-                    _ownGroupParts.Add(carried);
-                }
+                SplitSingleGroupParts(session.VertexGroups, parts, _ownGroupParts, out VertexGroup pairGroup, out Footprint pairPart);
 
                 PaintPart(Merged(parts.Direct, _ownGroupParts), group, snapshot, _restoreSnapshot, data,
-                    strength, dt, ctrlHeld, brush, session, affected);
+                    strength, dt, ctrlHeld, brush, session, affected, PooledAverages.OwnSlot);
 
                 HashSet<int> pairAffected = null;
                 if (pairPart != null)
@@ -586,7 +581,7 @@ namespace BaviGeometry.MeshEditor.SculptTools
                     float[] pairReference = _effectiveMode == WeightPaintMode.Restore ? RestoreReferenceOf(session, pairGroup) : null;
                     pairAffected = new HashSet<int>();
                     PaintPart(pairPart, pairGroup, pairSnapshot, pairReference, data,
-                        strength, dt, ctrlHeld, brush, session, pairAffected);
+                        strength, dt, ctrlHeld, brush, session, pairAffected, PooledAverages.PartnerSlot);
                 }
 
                 if (session.AutoNormalize)
@@ -625,7 +620,7 @@ namespace BaviGeometry.MeshEditor.SculptTools
         /// </summary>
         void PaintPart(Footprint part, VertexGroup group, float[] snapshot, float[] restoreReference,
             EditableMeshData data, float strength, float dt, bool ctrlHeld, SculptBrushSettings brush,
-            MeshEditorSession session, HashSet<int> affected)
+            MeshEditorSession session, HashSet<int> affected, int poolSlot = -1)
         {
             int count = part != null ? part.Count : 0;
             int limit = Mathf.Min(group.Weights.Length, data.Weld.WeldedCount);
@@ -650,6 +645,9 @@ namespace BaviGeometry.MeshEditor.SculptTools
 
                 if (falloffSum < 1e-6f || hits.Count == 0) return;
                 float avg = weightedSum / falloffSum;
+                // Several meshes: the average of every mesh under the brush (PooledAverages), not this mesh's alone.
+                if (poolSlot >= 0 && PooledHere(session) is PooledAverages pooled && pooled.TryAverage(group, poolSlot, out float everyMesh))
+                    avg = everyMesh;
 
                 float brushSpeed = session.WeightPaintBrushSpeed;
                 for (int j = 0; j < hits.Count; j++)
@@ -851,15 +849,40 @@ namespace BaviGeometry.MeshEditor.SculptTools
             if (groups.Count == 0) return;
             int limit = WritableCount(data, groups);
             Footprint direct = parts.Direct, carriedX = parts.Carried(0), carriedY = parts.Carried(1), carriedZ = parts.Carried(2);
-            float[] averageDirect = AveragesOver(direct, groups, limit);
-            float[] averageX = AveragesOver(carriedX, groups, limit);
-            float[] averageY = AveragesOver(carriedY, groups, limit);
-            float[] averageZ = AveragesOver(carriedZ, groups, limit);
+            // Several meshes: each group's average over every mesh under the brush (PooledAverages), not this mesh's alone.
+            PooledAverages pooled = PooledHere(session);
+            float[] averageDirect = Pooled(AveragesOver(direct, groups, limit), groups, 0, pooled);
+            float[] averageX = Pooled(AveragesOver(carriedX, groups, limit), groups, 1, pooled);
+            float[] averageY = Pooled(AveragesOver(carriedY, groups, limit), groups, 2, pooled);
+            float[] averageZ = Pooled(AveragesOver(carriedZ, groups, limit), groups, 3, pooled);
             float speed = session.WeightPaintBrushSpeed;
             ApproachAverages(direct, averageDirect, groups, limit, strength, dt, speed, ctrlHeld, affected);
             ApproachAverages(carriedX, averageX, groups, limit, strength, dt, speed, ctrlHeld, affected);
             ApproachAverages(carriedY, averageY, groups, limit, strength, dt, speed, ctrlHeld, affected);
             ApproachAverages(carriedZ, averageZ, groups, limit, strength, dt, speed, ctrlHeld, affected);
+        }
+
+        /// <summary>
+        /// <paramref name="own"/> (this mesh's averages over part <paramref name="slot"/>) with every group the pool holds
+        /// replaced by its average over every mesh. Null stays null: this mesh has nothing of that part to write.
+        /// </summary>
+        static float[] Pooled(float[] own, List<VertexGroup> groups, int slot, PooledAverages pooled)
+        {
+            if (own == null || pooled == null) return own;
+            for (int g = 0; g < groups.Count; g++)
+                if (pooled.TryAverageAll(groups[g], slot, out float everyMesh)) own[g] = everyMesh;
+            return own;
+        }
+
+        /// <summary>
+        /// The averages gathered over every mesh for the tick running now (several meshes, the dispatcher's event), or null:
+        /// one mesh, and the golden masters' seam (<see cref="ApplyPartsForTest"/>), take their own.
+        /// </summary>
+        static PooledAverages PooledHere(MeshEditorSession session)
+        {
+            if (!session.InOwnerContext) return null;
+            PooledAverages pooled = session.WeightBrushReach.Pooled;
+            return pooled.IsLive ? pooled : null;
         }
 
         /// <summary>
@@ -929,9 +952,11 @@ namespace BaviGeometry.MeshEditor.SculptTools
                 for (int g = 0; g < groups.Count; g++)
                 {
                     var grp = groups[g];
-                    if (grp == null || !snapshots.TryGetValue(grp.Name, out var snap)) continue;
+                    if (grp == null) continue;
                     float current = grp.Weights[w];
-                    float restoreTarget = (uint)w < (uint)snap.Length ? snap[w] : current;
+                    // A group the reference does not hold was added after it, with no weight then: back to zero.
+                    float restoreTarget = !snapshots.TryGetValue(grp.Name, out var snap) ? 0f
+                        : (uint)w < (uint)snap.Length ? snap[w] : current;
                     grp.SetWeight(w, WeightPaintBlendUtility.ComputeBrushApproach(
                         current, restoreTarget, falloff, strength, dt, restoreSpeed));
                 }
@@ -941,13 +966,25 @@ namespace BaviGeometry.MeshEditor.SculptTools
 
         /// <summary>
         /// <paramref name="group"/>'s own Restore reference, by name, from the session's (inside a
-        /// mesh view, the mesh's own), as the press reads the active group's; null when it has none.
+        /// mesh view, the mesh's own), as the press reads the active group's; null when there is no
+        /// reference, or the group is not a bone group the reference holds. A bone group the reference
+        /// does not hold was added after it (Add Missing Bone Groups; the reference holds every bone
+        /// group, CaptureRestoreSnapshots), so its reference is zero everywhere (2026-11-29).
         /// </summary>
         static float[] RestoreReferenceOf(MeshEditorSession session, VertexGroup group)
         {
             Dictionary<string, float[]> references = session.PaintRestoreSnapshots;
-            return references != null && !string.IsNullOrEmpty(group.Name)
-                && references.TryGetValue(group.Name, out float[] reference) ? reference : null;
+            if (references == null || group == null || string.IsNullOrEmpty(group.Name)) return null;
+            if (references.TryGetValue(group.Name, out float[] reference)) return reference;
+            return group.Type == VertexGroupType.Bone ? Zeros(group.Weights.Length) : null;
+        }
+
+        // One array of zeros, never written, grown to the largest group asked for: the reference of a group added after it.
+        static float[] _zeros = new float[0];
+        static float[] Zeros(int length)
+        {
+            if (_zeros.Length < length) _zeros = new float[length];
+            return _zeros;
         }
 
         /// <summary>The welded indices every one of <paramref name="groups"/> can be written at: this mesh's vertices.</summary>
@@ -1195,14 +1232,47 @@ namespace BaviGeometry.MeshEditor.SculptTools
         /// in the direct part's order and then each added part's (Average sums in entry order). The direct part itself
         /// when nothing is added, so a stroke without a mirror paints exactly as before.
         /// </summary>
-        Footprint Merged(Footprint direct, List<Footprint> more)
+        Footprint Merged(Footprint direct, List<Footprint> more) => MergeParts(direct, more, _merged, _mergedAt);
+
+        /// <summary><see cref="Merged"/> into the caller's buffers (PooledAverages composes each mesh's part as the brush does).</summary>
+        internal static Footprint MergeParts(Footprint direct, List<Footprint> more, Footprint into, Dictionary<int, int> at)
         {
             if (more.Count == 0) return direct;
-            _merged.Clear();
-            _mergedAt.Clear();
-            Append(direct);
-            foreach (Footprint part in more) Append(part);
-            return _merged;
+            into.Clear();
+            at.Clear();
+            Append(direct, into, at);
+            foreach (Footprint part in more) Append(part, into, at);
+            return into;
+        }
+
+        /// <summary>
+        /// The single-group modes' parts: the carried parts that paint the painted group itself (Y, Z; X for a center bone
+        /// or a locked partner) into <paramref name="ownParts"/>, and the X part that paints the partner. A bone on one side
+        /// with no partner (a pocket, a bag strap): its X part paints nothing. One rule for the brush and PooledAverages.
+        /// </summary>
+        internal static void SplitSingleGroupParts(VertexGroupCollection groups, WeightParts parts, List<Footprint> ownParts,
+            out VertexGroup pairGroup, out Footprint pairPart)
+        {
+            pairGroup = null;
+            pairPart = null;
+            ownParts.Clear();
+            for (int axis = 0; axis < 3; axis++)
+            {
+                Footprint carried = parts.Carried(axis);
+                if (carried == null) continue;
+                if (axis == 0)
+                {
+                    int counterIdx = groups.MirrorGroupIndex(groups.ActiveIndex);
+                    if (counterIdx < 0) continue;
+                    if (counterIdx != groups.ActiveIndex)
+                    {
+                        pairGroup = groups.Groups[counterIdx];
+                        pairPart = carried;
+                        continue;
+                    }
+                }
+                ownParts.Add(carried);
+            }
         }
 
         /// <summary>The direct part with every carried part (the all-bones modes, whose parts all paint the same groups).</summary>
@@ -1217,20 +1287,20 @@ namespace BaviGeometry.MeshEditor.SculptTools
             return Merged(parts.Direct, _ownGroupParts);
         }
 
-        void Append(Footprint part)
+        static void Append(Footprint part, Footprint merged, Dictionary<int, int> mergedAt)
         {
             if (part == null) return;
             for (int i = 0; i < part.Count; i++)
             {
                 int w = part.Welded[i];
-                if (_mergedAt.TryGetValue(w, out int at))
+                if (mergedAt.TryGetValue(w, out int at))
                 {
-                    if (part.Weight[i] > _merged.Weight[at]) _merged.Weight[at] = part.Weight[i];
+                    if (part.Weight[i] > merged.Weight[at]) merged.Weight[at] = part.Weight[i];
                 }
                 else
                 {
-                    _mergedAt[w] = _merged.Count;
-                    _merged.Add(w, part.DistanceWorld[i], part.Weight[i], part.Source[i]);
+                    mergedAt[w] = merged.Count;
+                    merged.Add(w, part.DistanceWorld[i], part.Weight[i], part.Source[i]);
                 }
             }
         }

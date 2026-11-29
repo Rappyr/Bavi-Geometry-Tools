@@ -241,7 +241,9 @@ namespace BaviGeometry.MeshEditor.SculptTools
             {
                 if (session.IsMirrorAxisActive(axis))
                 {
-                    MirrorCarry.Carry(_direct, session.CarryMapFor(axis), _mirrored[axis]);
+                    // Connected Only: the mirror moves the piece pressed and its mirror image, nothing else (MirrorPieces).
+                    MirrorPieces pieces = brush.ConnectedOnly ? session.MirrorPiecesFor(axis) : null;
+                    MirrorCarry.Carry(_direct, session.CarryMapFor(axis), _mirrored[axis], pieces);
                     // MirrorMatch.Spatial (Docs/34): every unpaired vertex takes the weight of its
                     // mirror image, measured like a vertex — in the ball, or along the walk — and
                     // its anchor drives it.
@@ -249,10 +251,11 @@ namespace BaviGeometry.MeshEditor.SculptTools
                     if (images != null)
                     {
                         int carried = _mirrored[axis].Count;
-                        session.PlaceMirrorImages(images, data.WeldedPositions, drawn, _images[axis]);
                         float reach = ReachRadius(brush);
+                        // Only the images that can land in the ball (exact twins leave most far-side vertices an image).
+                        session.PlaceMirrorImagesNear(images, data.WeldedPositions, drawn, _images[axis], _grabWorldPos, reach, _skin);
                         _images[axis].AddBall(_grabWorldPos, reach, brush.Falloff, _easeFrom, _mirrored[axis],
-                            brush.ConnectedOnly ? data.WeldedPiece : null, brush.ConnectedOnly ? data.WeldedPiece[_grabWelded] : -1, brush.SoftEnds);
+                            brush.ConnectedOnly ? data.WeldedPiece : null, brush.ConnectedOnly ? data.WeldedPiece[_grabWelded] : -1, brush.SoftEnds, pieces);
                         if (twinRule) _twinLimit.LimitImages(axis, _mirrored[axis], carried);
                     }
                     else _images[axis].Clear();
@@ -334,6 +337,8 @@ namespace BaviGeometry.MeshEditor.SculptTools
                     CentreBlendRule.Share(ref p.Direct, ref p.Mirror, outside);
                     hold = CentreBlendRule.HoldFlags(livePlanes, onPlanes);
                 }
+                else if (anyMirror)
+                    CentreBlendRule.SoftShare(ref p.Direct, ref p.Mirror);   // Soft: averaged, as proportional editing (2026-11-29)
                 float oW = p.Direct, mX = p.Mirror.x, mY = p.Mirror.y, mZ = p.Mirror.z;
                 Vector3 cw;
                 cw.x = oW - mX + mY + mZ;
@@ -690,6 +695,24 @@ namespace BaviGeometry.MeshEditor.SculptTools
             {
                 welded.Add(av.WeldedIndex);
                 compositeWeights?.Add(av.CompositeWeight);
+            }
+        }
+
+        /// <summary>
+        /// For tests: every vertex the press reached with its raw parts, before Center Line shares them out (its direct
+        /// weight and its mirrored weight per axis, masked). Where both parts reach a vertex the composite is their
+        /// share (CentreBlendRule.SoftShare or Share), so a part cannot be read back from it there.
+        /// </summary>
+        internal void CopyRawParts(List<int> welded, List<float> direct, List<Vector3> mirror)
+        {
+            welded.Clear();
+            direct.Clear();
+            mirror.Clear();
+            for (int k = 0; k < _parts.Count; k++)
+            {
+                welded.Add(_partsWelded[k]);
+                direct.Add(_parts[k].Direct);
+                mirror.Add(_parts[k].Mirror);
             }
         }
     }

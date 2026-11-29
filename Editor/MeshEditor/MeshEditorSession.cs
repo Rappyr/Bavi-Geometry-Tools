@@ -1243,10 +1243,8 @@ namespace BaviGeometry.MeshEditor
                 if (map != null && map.IsBuilt) testable |= 1 << k;
             }
 
-            float avgEdge = data.AverageEdgeLength > 0f ? data.AverageEdgeLength : 0.001f;
-            float tol = avgEdge * 0.5f;
-            float tolSq = tol * tol;
-            float centerTol = Mathf.Max(avgEdge * 0.25f, tol * 0.5f, 1e-5f);
+            // Each map's own tolerances (exact mirrors since 2026-11-29: SymmetryMap.PerfectTwinShare of each mesh's
+            // size), so the check and the build mean the same thing by a twin.
 
             int[] moved = log.Vertices;
             int count = log.Count;
@@ -1272,14 +1270,15 @@ namespace BaviGeometry.MeshEditor
 
                     if (partner == w)
                     {
-                        if (Mathf.Abs(now[w][k]) > centerTol) { broke |= bit; testable &= ~bit; }
+                        if (Mathf.Abs(now[w][k]) > map.CentreToleranceOf(w)) { broke |= bit; testable &= ~bit; }
                         continue;
                     }
                     if ((uint)partner >= (uint)now.Length) { broke |= bit; testable &= ~bit; continue; }
 
                     Vector3 reflected = now[w];
                     reflected[k] = -reflected[k];
-                    if ((now[partner] - reflected).sqrMagnitude > tolSq) { broke |= bit; testable &= ~bit; }
+                    float twinTol = map.TwinToleranceOf(w);
+                    if ((now[partner] - reflected).sqrMagnitude > twinTol * twinTol) { broke |= bit; testable &= ~bit; }
                 }
             }
 
@@ -1689,10 +1688,7 @@ namespace BaviGeometry.MeshEditor
             }
             if (testable == 0) return 0;
 
-            float avgEdge = EditData.AverageEdgeLength > 0f ? EditData.AverageEdgeLength : 0.001f;
-            float tol = avgEdge * 0.5f;
-            float tolSq = tol * tol;
-            float centerTol = Mathf.Max(avgEdge * 0.25f, tol * 0.5f, 1e-5f);
+            // Each map's own tolerances, as the build used them (SymmetryMap.TwinToleranceOf, CentreToleranceOf).
 
             int broke = 0;
             for (int w = 0; w < now.Length; w++)
@@ -1723,14 +1719,15 @@ namespace BaviGeometry.MeshEditor
                         // A centre vertex maps to itself, which IS a claim: that it sits on the
                         // plane. It stops being one when it leaves the band, and then it needs a
                         // partner on the other side.
-                        if (Mathf.Abs(now[w][k]) > centerTol) { broke |= bit; testable &= ~bit; }
+                        if (Mathf.Abs(now[w][k]) > map.CentreToleranceOf(w)) { broke |= bit; testable &= ~bit; }
                         continue;
                     }
                     if ((uint)partner >= (uint)now.Length) { broke |= bit; testable &= ~bit; continue; }
 
                     Vector3 reflected = now[w];
                     reflected[k] = -reflected[k];
-                    if ((now[partner] - reflected).sqrMagnitude > tolSq) { broke |= bit; testable &= ~bit; }
+                    float twinTol = map.TwinToleranceOf(w);
+                    if ((now[partner] - reflected).sqrMagnitude > twinTol * twinTol) { broke |= bit; testable &= ~bit; }
                 }
 
                 // Every axis that could still be falsified has been. Nothing later in the buffer

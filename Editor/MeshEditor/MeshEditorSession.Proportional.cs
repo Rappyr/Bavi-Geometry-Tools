@@ -176,6 +176,10 @@ namespace BaviGeometry.MeshEditor
                 CarryX = IsMirrorAxisActive(0) ? CarryMapFor(0) : null,
                 CarryY = IsMirrorAxisActive(1) ? CarryMapFor(1) : null,
                 CarryZ = IsMirrorAxisActive(2) ? CarryMapFor(2) : null,
+                // Connected Only: which piece each mirror may move (Core/MirrorPieces.cs, 2026-11-28).
+                PiecesX = Proportional.ConnectedOnly && IsMirrorAxisActive(0) ? MirrorPiecesFor(0) : null,
+                PiecesY = Proportional.ConnectedOnly && IsMirrorAxisActive(1) ? MirrorPiecesFor(1) : null,
+                PiecesZ = Proportional.ConnectedOnly && IsMirrorAxisActive(2) ? MirrorPiecesFor(2) : null,
                 Bind = EditData.WeldedPositions,
                 BindVersion = EditData.CommittedVersion,
                 ImagesX = imagesX,

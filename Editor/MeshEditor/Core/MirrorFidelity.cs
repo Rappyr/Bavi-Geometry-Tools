@@ -522,6 +522,12 @@ namespace BaviGeometry.MeshEditor.Core
 
             int stride = StrideFor(weldedCount, sampleLimit);
             var errors = new List<float>(Mathf.Min(weldedCount, sampleLimit) + 1);
+            // Exact twins only since 2026-11-29: on a sloppily exported outfit few vertices have one, and the pose note
+            // found nothing to sample. A vertex without a twin is sampled against its mirror image's anchor across the
+            // plane instead (the links the tools last built; none are built here, so a repaint never rebuilds them): a
+            // vertex near its mirror image, whose skin frame is the other side's. The note judges the bones, so that is
+            // close enough (the owner: "It's fine if it isn't perfect").
+            MirrorImages anchors = map.PerfectTwins ? map.ImagesBuilt : null;
             int unmatched = 0;
             int singular = 0;
             int missing = 0;
@@ -573,6 +579,17 @@ namespace BaviGeometry.MeshEditor.Core
             for (int w = 0; w < weldedCount; w += stride)
             {
                 int partner = map.GetMirror(w);
+                if (partner < 0 && anchors != null && w < anchors.LinkOf.Length && anchors.LinkOf[w] >= 0 && !anchors.IsSelf(anchors.LinkOf[w]))
+                {
+                    // Only an anchor within half an average edge of the image (the old pairs' distance): one farther off may
+                    // follow other bones and raise a false "Pose not mirrored" (the review, 2026-11-29).
+                    int a = anchors.Anchors[anchors.LinkOf[w]];
+                    Vector3 image = data.WeldedPositions[w];
+                    image[(int)axis] = -image[(int)axis];
+                    float near = map.PieceMatchTolerance;
+                    if ((uint)a < (uint)data.WeldedPositions.Length && (image - data.WeldedPositions[a]).sqrMagnitude <= near * near)
+                        partner = a;
+                }
                 if (partner < 0)
                 {
                     unmatched++;

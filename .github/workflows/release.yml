@@ -91,15 +91,12 @@ jobs:
             echo "GeometrySolvers.dll in this release is the recorded build of this tag's \`NativePlugins~/\` (\`NativePlugins~/DLL-BUILD.txt\`, made by the Build DLL workflow); check a copy with \`gh attestation verify GeometrySolvers.dll -R ${{ github.repository }}\`."
           } >> notes.md
 
-      # The repository is the package. NativePlugins~ (the DLL's C++ source, published here for the GPL and Eigen's
-      # MPL-2.0) stays in the repository at the release's tag and is left out of the zip: users need only the DLL.
-      # The docs' videos stay in the repository too (the owner, 2026-11-24): the website plays them, and a VCC install
-      # should not carry 50 MB of video into every avatar project.
+      # Only what .github/package-files.txt lists ships (2026-11-28: the leave-out list it replaced let Documentation~
+      # into 2.1.0 and 2.1.1). NativePlugins~ (the DLL's C++ source, published here for the GPL and Eigen's MPL-2.0) and
+      # Documentation~ (the website's pages) stay in the repository at the release's tag. Staging stops on anything at
+      # the root or in a shipped folder that the list does not name.
       - name: Stage Package
-        run: |
-          mkdir -p "${{ env.packagePath }}"
-          rsync -a --exclude '.git' --exclude '.github' --exclude '.gitignore' --exclude '.gitattributes' \
-            --exclude 'NativePlugins~' --exclude 'Documentation~/videos' source/ "${{ env.packagePath }}/"
+        run: python3 -I source/.github/scripts/release_checks.py source --stage "${{ env.packagePath }}"
 
       - name: Create Package Zip
         working-directory: "${{ env.packagePath }}"
@@ -118,6 +115,12 @@ jobs:
         with:
           package-path: ${{ env.unityPackage }}
           include-files: metaList
+
+      # The built files themselves, against the same list.
+      - name: Check What Ships
+        run: >-
+          python3 -I source/.github/scripts/release_checks.py source
+          --check-archive "${{ env.zipFile }}" --check-archive "${{ env.unityPackage }}"
 
       - name: Make Release
         uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # pinned commit

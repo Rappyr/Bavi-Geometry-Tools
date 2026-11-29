@@ -5,19 +5,19 @@ This repository is the package as users get it. It is exported from the maintain
 hand: a change made here is overwritten by the next export. A pull request is welcome; it is merged into the working
 source and comes back with the next export.
 
-| Folder | What | In the VPM zip |
+| Folder | What | In the VPM zip (the one list: `.github/package-files.txt`) |
 |---|---|---|
 | `Editor/`, `Runtime/`, `Native/`, `Plugins/`, `BlenderAddon/` | The package | Yes (the DLL is the recorded one, below) |
-| `Documentation~/` | The user documentation (Unity ignores folders that end in `~`); also the website's pages | Yes, without `videos/` |
+| `Documentation~/` | The pages of the documentation website (Unity ignores folders that end in `~`) | No: the website is built from it, and the tool opens the website |
 | `NativePlugins~/` | The C++ source of `Plugins/x86_64/GeometrySolvers.dll`, and `DLL-BUILD.txt`: which DLL ships and the source it was built from | No: it stays here, at the release's tag |
 | `.github/` | This page, the workflows, the release checks and the website's settings | No |
 
 | Workflow | When | What |
 |---|---|---|
-| Release Checks (`checks.yml`) | Every push and pull request | `.github/scripts/release_checks.py`: no secrets, no e-mail addresses, no folders of the maintainer's machine, no links to the old private repository; the README credits every part the DLL contains, with its version; the committed DLL is the recorded one and its source has not changed |
+| Release Checks (`checks.yml`) | Every push and pull request | `.github/scripts/release_checks.py`: only what `package-files.txt` lists would ship (nothing else at the root, every file in a shipped folder of an allowed type, every .meta paired, no link in a shipped page to a file that stays behind); no secrets, no e-mail addresses, no folders of the maintainer's machine, no links to the old private repository; the README credits every part the DLL contains, with its version; the committed DLL is the recorded one and its source has not changed |
 | Documentation Website (`docs.yml`) | A push that changes `Documentation~/` or `.github/docs/` | Builds https://rappyr.github.io/Bavi-Geometry-Tools/ with MkDocs (`--strict`: a broken link stops it) and publishes it on GitHub Pages |
 | Build DLL (`build-dll.yml`) | By hand, only when the native source changed | `GeometrySolvers.dll` compiled on a Windows runner, loaded, its version compared with the source, attested; the artifact and the lines for `DLL-BUILD.txt` in the run's summary |
-| Build Release (`release.yml`) | By hand | The checks; the committed DLL's attestation; the VPM zip and `.unitypackage` with that same DLL, the Blender add-on zip and `package.json`, attached to a release (a draft by default). It never compiles |
+| Build Release (`release.yml`) | By hand | The checks; the committed DLL's attestation; the VPM zip and `.unitypackage` with that same DLL, the Blender add-on zip and `package.json`, attached to a release (a draft by default). Staged from `package-files.txt` and the built zip and `.unitypackage` checked against it. It never compiles |
 
 ## The DLL
 

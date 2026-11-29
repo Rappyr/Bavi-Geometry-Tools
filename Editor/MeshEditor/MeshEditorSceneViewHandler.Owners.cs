@@ -72,7 +72,7 @@ namespace BaviGeometry.MeshEditor
             // from this one's. When the session has ended, its Exit already dropped it.
             if (MeshEditorSession.IsActive) MeshEditorSession.Instance.WeightBrushReach.Drop();
             if (live) session.FlushOwnerSkinSync();
-            if (MissingBoneGroups.Pending) MissingBoneGroups.AfterStroke(live ? session : null);
+            // The groups the cancelled strokes' presses added settle once every tool is cancelled (SettleAddedGroups).
         }
 
         static void MarkStrokeBones(MeshEditorSession session, int ownerId, OwnerWeightTools tools)
@@ -115,7 +115,12 @@ namespace BaviGeometry.MeshEditor
                     }
                 });
             }
-            } finally { session.EndOwnerWeightEvent(); session.FlushOwnerSkinSync(); }
+            } finally
+            {
+                session.EndOwnerWeightEvent();
+                session.FlushOwnerSkinSync();
+                if (MissingBoneGroups.Pending && !WeightToolOpen(session)) MissingBoneGroups.AfterStroke(session);
+            }
             if (handled) evt.Use();
             return handled;
         }
@@ -132,7 +137,13 @@ namespace BaviGeometry.MeshEditor
             bool brush = IsWeightBrush(tool);
             bool underCursorOnly = MeshEditorSession.PaintUnderCursorOnly && (brush || tool == EditorTool.WeightFloodFill);
             bool needsHit = NeedsSharedHit(input, brush, underCursorOnly);
-            Ray worldRay = needsHit ? HandleUtility.GUIPointToWorldRay(input.mousePosition) : default;
+            // A Gradient or Line Fill press needs the ray too: its hit on the combined surface decides the painted side.
+            bool fillPress = input.type == EventType.MouseDown && IsFillWithSides(tool);
+            Ray worldRay = needsHit || fillPress ? HandleUtility.GUIPointToWorldRay(input.mousePosition) : default;
+            // A Gradient, Line or Flood Fill press that starts a fill: it adds the missing groups (MissingBoneGroups). Not
+            // a click on a line already placed, nor one that confirms a brush adjustment.
+            bool startsFill = !brush && input.type == EventType.MouseDown && input.button == 0 && !input.alt
+                && !session.SculptBrush.IsAdjusting && !WeightToolOpen(session);
 
             bool consumed = RunOwnerWeightEvent(session, input.type == EventType.MouseDown, needsHit, worldRay, input.shift,
                 tools =>
@@ -150,7 +161,7 @@ namespace BaviGeometry.MeshEditor
                         case EditorTool.WeightFloodFill: tools.Flood.OnSceneGUI(session, sceneView, localEvent); break;
                     }
                     return localEvent.type == EventType.Used;
-                });
+                }, startsFill, input.control);
             if (consumed && evt.type != EventType.Layout && evt.type != EventType.Repaint) evt.Use();
         }
 
@@ -205,7 +216,7 @@ namespace BaviGeometry.MeshEditor
                         brushTool.Release(session);
                         return true;
                 }
-            });
+            }, false, ctrl);
         }
 
         static bool AnyOwnerStrokeActive()
@@ -213,6 +224,48 @@ namespace BaviGeometry.MeshEditor
             foreach (var tools in _ownerWeightTools.Values)
                 if (tools.AnyStrokeActive) return true;
             return false;
+        }
+
+        /// <summary>
+        /// A weight tool is still open, on one mesh or several: a stroke or a Gradient drag, or, with Line Fill the active
+        /// tool, a line with points placed on a mesh that still paints a group. The groups a press added
+        /// (MissingBoneGroups) wait for it. A line left behind when another tool was picked from the menu, or on a mesh
+        /// whose painted group went, does not count: it would keep every later press from adding (the review, 2026-11-29).
+        /// </summary>
+        internal static bool WeightToolOpen(MeshEditorSession session)
+        {
+            if (session?.EditSet == null) return false;
+            bool lines = session.ActiveTool == EditorTool.WeightLineFill;
+            if (_weightOwnersSession == session)
+                foreach (var pair in _ownerWeightTools)
+                {
+                    if (pair.Value.AnyStrokeActive) return true;
+                    if (lines && pair.Value.Line.HasActivePoints && PaintsAGroup(session, pair.Key)) return true;
+                }
+            if (_wpDraw.IsDragging || _wpSmooth.IsDragging || _wpAverage.IsDragging || _wpSmoothAll.IsDragging
+                || _wpRestore.IsDragging || _gradientFill.IsDragging) return true;
+            return lines && _lineFill.HasActivePoints && session.EditSet.Owners.Count == 1 && PaintsAGroup(session, 0);
+        }
+
+        static bool PaintsAGroup(MeshEditorSession session, int ownerId)
+        {
+            if ((uint)ownerId >= (uint)session.EditSet.Owners.Count) return false;
+            VertexGroup painted = session.EditSet.Owners[ownerId].Groups?.ActiveGroup;
+            return painted != null && !painted.IsLocked;
+        }
+
+        /// <summary>
+        /// After a cancel (CancelAllDrags, CancelAllDragsExceptLineFill), one mesh or several: the groups the cancelled
+        /// stroke's press added settle as at its end, through the live session (the review, 2026-11-29: one mesh forgot
+        /// them, as its dispatcher session is never set). A line kept across the mouse leaving keeps its groups. With no
+        /// session active the list is only forgotten.
+        /// </summary>
+        static void SettleAddedGroups()
+        {
+            if (!MissingBoneGroups.Pending) return;
+            MeshEditorSession session = MeshEditorSession.IsActive ? MeshEditorSession.Instance : null;
+            if (session != null && WeightToolOpen(session)) return;
+            MissingBoneGroups.AfterStroke(session);
         }
 
         /// <summary>
@@ -224,7 +277,7 @@ namespace BaviGeometry.MeshEditor
         /// running brush stroke (<see cref="NeedsSharedHit"/>, <see cref="WeightBrushEvent"/>).
         /// </summary>
         static bool RunOwnerWeightEvent(MeshEditorSession session, bool isPress, bool needsHit, Ray worldRay, bool shift,
-            System.Func<OwnerWeightTools, bool> runInMesh)
+            System.Func<OwnerWeightTools, bool> runInMesh, bool startsFill = false, bool ctrl = false)
         {
             if (_weightOwnersSession != session) { _ownerWeightTools.Clear(); _weightOwnersSession = session; }
             bool consumed = false;
@@ -248,6 +301,12 @@ namespace BaviGeometry.MeshEditor
                 sessionHit = MeshRaycast.RaycastWorld(session.EditData, worldRay, session.UseDisplayPositions);
                 hitOwner = sessionHit.Valid ? session.EditSet.OwnerOfSplit(sessionHit.NearestVertexOriginal) : -1;
             }
+            // A Gradient or Line Fill press: the combined surface's hit decides the painted side for every mesh
+            // (MeshEditorSession.SetFillPress).
+            // The ray is the press's (DispatchOwnerWeights builds it for a fill press too).
+            bool fillPress = isPress && IsFillWithSides(tool);
+            if (fillPress)
+                session.SetFillPress(FillPressHit(session, needsHit && strokingMesh < 0 ? sessionHit : MeshRaycast.RaycastWorld(session.EditData, worldRay, session.UseDisplayPositions), worldRay));
             // Before any view opens and before the shared hit is set: the reach is measured over
             // the whole session, which no mesh view has.
             bool ownSurfaceRaycast = false;
@@ -264,10 +323,15 @@ namespace BaviGeometry.MeshEditor
                 session.SetSharedBrushHit(strokingMesh < 0 ? sessionHit : ownHit);
                 sharedHit = true;
             }
-            // Add Missing Bone Groups (MissingBoneGroups): a Draw press gives the meshes without the painted bone its
-            // group, before any mesh's brush records the press's undo step, so the step holds them at zero.
-            if (brush && isPress && sessionHit.Valid && session.WeightBrushReach.IsLive)
+            // Add Missing Bone Groups (MissingBoneGroups): a weight tool's press gives the meshes without the painted bone
+            // its group, before any mesh's tool records the press's undo step, so the step holds them at zero. A brush at
+            // a press that hit; a fill at the press that starts it ("Paint across meshes" off: Flood Fill on the mesh hit).
+            if (brush ? isPress && sessionHit.Valid && session.WeightBrushReach.IsLive
+                      : isPress && startsFill && (!underCursorOnly || hitOwner >= 0))
                 MissingBoneGroups.AddAtPress(session, underCursorOnly ? hitOwner : -1);
+            // Average and Average All: the average of every mesh under the brush (PooledAverages), gathered before any mesh
+            // writes; Average All also gives the reached meshes the bones it holds that they lack. Before the views open.
+            bool pooled = brush && needsHit && tool == EditorTool.WeightPaintAverage && GatherAverages(session, isPress, shift, ctrl, underCursorOnly, hitOwner);
             // A left click while the brush size, strength or target is adjusted (F, Shift+F, Ctrl+F)
             // never gets here: the Scene view handler confirms it first (ConfirmsBrushAdjust).
             session.BeginOwnerWeightEvent();
@@ -291,8 +355,9 @@ namespace BaviGeometry.MeshEditor
                     if (!wasStroking && isStroking)
                         tools.StrokeWritesAllBones = session.ActiveTool == EditorTool.WeightPaintSmoothAll ||
                             (shift && (session.ActiveTool == EditorTool.WeightPaintSmooth ||
-                                       session.ActiveTool == EditorTool.WeightPaintAverage ||
-                                       session.ActiveTool == EditorTool.WeightPaintRestore));
+                                       session.ActiveTool == EditorTool.WeightPaintAverage)) ||
+                            (session.ActiveTool == EditorTool.WeightPaintRestore
+                             && WeightPaintBrushTool.RestoresAllBones(owner.Groups?.ActiveGroup, shift));   // this mesh's painted group
                     if (wasStroking && !isStroking)
                     {
                         // Every brush reports its commit at its release, the all-bones modes under
@@ -307,12 +372,14 @@ namespace BaviGeometry.MeshEditor
             {
                 session.EndOwnerWeightEvent();
                 if (sharedHit) session.ClearSharedBrushHit();
+                if (fillPress) session.ClearFillPress();
+                if (pooled) session.WeightBrushReach.Pooled.Clear();
                 // A stroke that ended this event, or a press no mesh took (every active group
                 // locked, say), leaves no reach behind: the snapshot goes back now, and the next
                 // press measures its own.
                 if (brush && session.WeightBrushReach.IsLive && !AnyOwnerStrokeActive()) session.WeightBrushReach.End();
-                // The stroke over (or none started): the groups it added and left empty go again.
-                if (MissingBoneGroups.Pending && !AnyOwnerStrokeActive()) MissingBoneGroups.AfterStroke(session);
+                // The stroke or fill over (or none started): the groups it added and left empty go again.
+                if (MissingBoneGroups.Pending && !WeightToolOpen(session)) MissingBoneGroups.AfterStroke(session);
                 // Every owner whose stroke finished this event is rebuilt once, here.
                 session.FlushOwnerSkinSync();
             }
@@ -360,6 +427,41 @@ namespace BaviGeometry.MeshEditor
             return true;
         }
 
+        static readonly List<int> _averaging = new List<int>();
+
+        /// <summary>
+        /// The tick's averages over every mesh whose Average brush runs it (PooledAverages): at a press, every mesh that paints
+        /// a group ("Paint across meshes" off: the mesh hit); on a drag, every mesh whose stroke runs. Average All (Shift at
+        /// the press) also adds the bones the average holds to the reached meshes that lack them, but not with Ctrl, which
+        /// takes every group to 0. False when nothing ran.
+        /// </summary>
+        static bool GatherAverages(MeshEditorSession session, bool isPress, bool shift, bool ctrl, bool underCursorOnly, int hitOwner)
+        {
+            WeightBrushReach reach = session.WeightBrushReach;
+            if (!PooledAverages.AcrossMeshes || !reach.IsLive || session.EditSet.Owners.Count < 2) return false;
+            if (isPress) reach.Pooled.BeginStroke();
+            bool all = isPress && shift;
+            _averaging.Clear();
+            foreach (MeshEditOwner owner in session.EditSet.Owners)
+            {
+                if (!owner.Editable || !owner.Visible || owner.Id >= reach.MeshCount || !PaintsAGroup(session, owner.Id)) continue;
+                if (isPress)
+                {
+                    if (underCursorOnly && owner.Id != hitOwner) continue;
+                }
+                else
+                {
+                    if (!_ownerWeightTools.TryGetValue(owner.Id, out OwnerWeightTools tools) || !tools.Average.IsDragging) continue;
+                    all = tools.Average.EffectiveMode == WeightPaintMode.AverageAll;
+                }
+                _averaging.Add(owner.Id);
+            }
+            if (_averaging.Count == 0) return false;
+            reach.Pooled.Gather(session, all, _averaging, reach);
+            if (all && !ctrl) reach.Pooled.AddMissing(session, _averaging, reach);
+            return true;
+        }
+
         /// <summary>The one mesh whose brush for <paramref name="tool"/> is stroking, or -1 when none or several are.</summary>
         static int TheStrokingMesh(EditorTool tool)
         {
@@ -388,6 +490,27 @@ namespace BaviGeometry.MeshEditor
         // orbit the camera and other buttons never paint, so they need no raycast. With "Paint
         // across meshes" off a drag still needs the ray: the brushes' reach is measured on the
         // stroking mesh's own surface (RunOwnerWeightEvent then skips the combined raycast).
+        /// <summary>
+        /// Where a fill press lands, in edit space: its hit on the combined surface, or, a press beside every mesh (a Gradient
+        /// is often started off the surface), the point of the ray nearest the meshes' middle, so the side of the screen it
+        /// was pressed on still decides for every mesh (the review, 2026-11-29: each mesh fell back to its own side).
+        /// </summary>
+        static BVHHit FillPressHit(MeshEditorSession session, BVHHit hit, Ray worldRay)
+        {
+            if (hit.Valid) return hit;
+            EditableMeshData data = session.EditData;
+            if (data?.WeldedPositions == null || data.Weld == null || data.Weld.WeldedCount == 0) return hit;
+            var bounds = new Bounds(data.WeldedPositions[0], Vector3.zero);
+            for (int w = 1; w < data.Weld.WeldedCount; w++) bounds.Encapsulate(data.WeldedPositions[w]);
+            Vector3 middle = data.LocalToWorld.MultiplyPoint3x4(bounds.center);
+            float along = Vector3.Dot(middle - worldRay.origin, worldRay.direction);
+            Vector3 nearest = worldRay.origin + worldRay.direction * Mathf.Max(0f, along);
+            return new BVHHit { Valid = true, ClosestPoint = data.WorldToLocal.MultiplyPoint3x4(nearest), TriangleIndex = -1, NearestVertexOriginal = -1 };
+        }
+
+        /// <summary>Gradient and Line Fill: they paint the side their press lands on and mirror the other (MeshEditorSession.SetFillPress).</summary>
+        static bool IsFillWithSides(EditorTool tool) => tool == EditorTool.WeightGradientFill || tool == EditorTool.WeightLineFill;
+
         static bool NeedsSharedHit(Event input, bool brush, bool underCursorOnly)
         {
             if (!brush && !underCursorOnly) return false;

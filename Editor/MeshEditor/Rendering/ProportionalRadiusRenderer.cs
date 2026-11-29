@@ -62,6 +62,7 @@ namespace BaviGeometry.MeshEditor.Rendering
         }
 
         static readonly System.Collections.Generic.List<int> _anchored = new System.Collections.Generic.List<int>();
+        const int MaxOwnImages = 64;   // selected vertices whose own mirror image places the ring, at most, per repaint
         static readonly bool[] _ringOn = new bool[3];
         static readonly Vector3[] _ringCentre = new Vector3[3];
 
@@ -123,8 +124,25 @@ namespace BaviGeometry.MeshEditor.Rendering
                 images.ReceiversOf(s, _anchored);
                 foreach (int r in _anchored)
                 {
-                    if ((uint)r >= (uint)drawnCount) continue;
+                    // A self link (nothing of its mesh across the plane, 2026-11-29) is not the other side.
+                    if (r == s || (uint)r >= (uint)drawnCount) continue;
                     centre += drawn != null ? drawn[r] : picture.DisplayWeldedAt(r);
+                    count++;
+                }
+            }
+            if (count == 0 && images != null)
+            {
+                // With exact twins only, a selection on a sloppy export may drive nobody by the pairs and anchor nobody:
+                // the ring then sits at the selection's own mirror images (each through its own frame, exact at rest),
+                // from the first few selected, so a large selection costs no more than a few frames a repaint.
+                int axis = images.Axis, asked = 0;
+                foreach (int s in session.Selection.Selected)
+                {
+                    if ((uint)s >= (uint)drawnCount) continue;
+                    if (++asked > MaxOwnImages) break;
+                    Vector3 at = drawn != null ? drawn[s] : picture.DisplayWeldedAt(s);
+                    if (!SculptBrushRenderer.OwnMirrorImage(session, s, axis, at, out Vector3 image)) continue;
+                    centre += image;
                     count++;
                 }
             }

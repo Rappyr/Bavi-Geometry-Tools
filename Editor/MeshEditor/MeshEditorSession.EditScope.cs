@@ -132,6 +132,38 @@ namespace BaviGeometry.MeshEditor
 
         internal void ClearSharedBrushHit() => _sharedBrushHitSet = false;
 
+        // ── Shared fill press (2026-11-29) ──
+        //
+        // Gradient and Line Fill decide which side they paint from where the press lands: the other side takes the
+        // mirror. With several meshes each mesh runs the fill in its own view, where the press ray hits only that mesh,
+        // so a mesh lying wholly on the other side (the right leg strap, when the left is painted) found no press point
+        // of its own, took its own side as the painted one, and wrote the fill as drawn instead of the mirror wherever
+        // the drawn fill also covered it (the owner's LawlessLocker leg straps). The dispatcher now raycasts the combined
+        // surface at a fill press, and every mesh's fill takes that one point, in its own space.
+
+        bool _fillPressSet;
+        BVHHit _fillPressEdit;
+
+        internal void SetFillPress(BVHHit hitEdit)
+        {
+            _fillPressEdit = hitEdit;
+            _fillPressSet = true;
+        }
+
+        internal void ClearFillPress() => _fillPressSet = false;
+
+        /// <summary>
+        /// Inside a mesh's view during a fill press with several meshes: where the press landed on the combined surface,
+        /// in this mesh's own space. False with one mesh, outside a press, or when the press hit no mesh.
+        /// </summary>
+        internal bool TryFillPressLocal(out Vector3 local)
+        {
+            local = default;
+            if (!_fillPressSet || !InOwnerContext || !_fillPressEdit.Valid) return false;
+            local = EditSet.Owners[FocusedOwnerId].EditToLocal.MultiplyPoint3x4(_fillPressEdit.ClosestPoint);
+            return true;
+        }
+
         /// <summary>
         /// The weight brush's hit for this event, in the space of the current <see cref="EditData"/>.
         /// Inside a mesh view with a shared hit, that hit converted to the mesh; otherwise a

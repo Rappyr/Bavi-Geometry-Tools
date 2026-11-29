@@ -48,6 +48,9 @@ namespace BaviGeometry.MeshEditor.SculptTools
         const int Parts = 4;
 
         readonly TickReach _reach = new TickReach();
+
+        /// <summary>Average's sums over every mesh for the tick running now (PooledAverages); the dispatcher gathers and clears them.</summary>
+        internal readonly PooledAverages Pooled = new PooledAverages();
         Footprint[][] _slices = EmptySlices();   // [part][mesh], reused stroke after stroke
         readonly bool[] _axisLive = new bool[3];
         int _meshes;

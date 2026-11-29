@@ -68,7 +68,10 @@ namespace BaviGeometry.MeshEditor
                 case EditorTool.WeightPaintSmoothAll:
                     return "LMB Smooth All Groups" + sep + "Ctrl Erase" + sep + "F Radius";
                 case EditorTool.WeightPaintRestore:
-                    return "LMB Restore" + sep + "F Radius" + sep + "Shift+F Strength";
+                    return (session.VertexGroups?.ActiveGroup?.Type == VertexGroupType.Bone
+                               ? "LMB Restore All Bones" + sep + "Shift+LMB Painted Group Only"
+                               : "LMB Restore" + sep + "Shift+LMB Restore All Bones")
+                           + sep + "F Radius" + sep + "Shift+F Strength";
                 case EditorTool.WeightGradientFill:
                     return "LMB Drag Screen Gradient" + sep + "Ctrl+LMB Subtract" + sep + "Shift+F Strength" + sep + "Ctrl+F Target" + sample;
                 case EditorTool.WeightLineFill:
@@ -831,21 +834,14 @@ namespace BaviGeometry.MeshEditor
 
         /// <summary>
         /// What the mirror does with the unmatched vertices now (Docs/34), summed over the live axes,
-        /// as a short tail for the pill. Under Follow Their Mirror Image they follow, so the pill names
-        /// only the ones with nothing within the reach; under Stay Still none of them mirrors.
+        /// as a short tail for the pill. Under Follow Their Mirror Image every one follows (since
+        /// 2026-11-29 also those with nothing of their mesh across the plane), so there is no tail;
+        /// under Stay Still none of them mirrors.
         /// </summary>
         static string UnmatchedFollow(MeshEditorSession session, out string detail)
         {
             detail = UnmatchedFollowDetail(session);
-            if (MeshEditorSession.MirrorMatch != MirrorMatch.Spatial) return ", none mirrored";
-            int still = 0;
-            for (int axis = 0; axis < 3; axis++)
-            {
-                if (!session.IsMirrorAxisActive(axis)) continue;
-                session.CountUnpairedFollow(axis, out _, out int s);
-                still += s;
-            }
-            return still > 0 ? $", {still} stay still" : "";
+            return MeshEditorSession.MirrorMatch != MirrorMatch.Spatial ? ", none mirrored" : "";
         }
 
         /// <summary>The full sentence for the pill's tooltip: how many follow and how many stay still, and why.</summary>
@@ -853,16 +849,17 @@ namespace BaviGeometry.MeshEditor
         {
             if (MeshEditorSession.MirrorMatch != MirrorMatch.Spatial)
                 return "Under Unpaired Points ▸ Stay Still a mirrored stroke or fill leaves them still.";
-            int follow = 0, still = 0;
+            int follow = 0, ownFrame = 0;
             for (int axis = 0; axis < 3; axis++)
             {
                 if (!session.IsMirrorAxisActive(axis)) continue;
-                session.CountUnpairedFollow(axis, out int f, out int s);
+                session.CountUnpairedFollow(axis, out int f, out int o);
                 follow += f;
-                still += s;
+                ownFrame += o;
             }
             string reach = MirrorMatchMenu.Centimetres(MeshEditorSession.MirrorReach);
-            return $"{follow} follow their mirror image, in strokes and in the gradient and line fills; {still} have no vertex of the other side within {reach} of it and stay still.";
+            return $"Points without an exact mirror partner. {follow} follow their mirror image, in strokes and in the gradient and line fills. "
+                 + $"For {ownFrame} of them nothing of their mesh lies within {reach} of that image, so it is placed from the point itself, exact at rest.";
         }
 
         // ────────────────────────────────────────────────

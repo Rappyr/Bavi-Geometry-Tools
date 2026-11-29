@@ -76,6 +76,9 @@ namespace BaviGeometry.MeshEditor.SculptTools
                 _ctrlHeld = evt.control;
                 _hasStartLocal = hit.Valid;
                 _startLocal = hit.Valid ? hit.ClosestPoint : Vector3.zero;
+                // Several meshes: where the press landed on the combined surface, so every mesh paints the same side
+                // and a mesh wholly on the other side takes the mirror (MeshEditorSession.TryFillPressLocal).
+                if (session.TryFillPressLocal(out Vector3 pressLocal)) { _hasStartLocal = true; _startLocal = pressLocal; }
                 _endLocal = _startLocal;
                 _startScreen = evt.mousePosition;
                 _endScreen = evt.mousePosition;
@@ -127,15 +130,19 @@ namespace BaviGeometry.MeshEditor.SculptTools
             var values = new float[weldedCount];
             var included = new bool[weldedCount];
 
+            // The gradient's value at a point where the mesh is drawn: every vertex, and a far-side vertex's mirror image.
+            Vector2 startScreen = _startScreen;
+            float ValueAt(Vector3 world)
+            {
+                Vector2 toVert = HandleUtility.WorldToGUIPoint(world) - startScreen;
+                float t = Mathf.Clamp01(Vector2.Dot(toVert, dir) / lenSq);
+                return Mathf.Lerp(targetWeight, 0f, t);
+            }
+
             for (int w = 0; w < weldedCount; w++)
             {
-                Vector2 screenPos = HandleUtility.WorldToGUIPoint(GetProjectionWorldPosition(data, w, session.UseDisplayPositions));
-                Vector2 toVert = screenPos - _startScreen;
-                float t = Vector2.Dot(toVert, dir) / lenSq;
-                t = Mathf.Clamp01(t);
-
                 included[w] = true;
-                values[w] = Mathf.Lerp(targetWeight, 0f, t);
+                values[w] = ValueAt(GetProjectionWorldPosition(data, w, session.UseDisplayPositions));
             }
 
             float hitSign = _hasStartLocal && Mathf.Abs(_startLocal.x) > 1e-6f
@@ -168,7 +175,7 @@ namespace BaviGeometry.MeshEditor.SculptTools
                     : WeightPaintSymmetryUtility.ResolveDominantSide(values, session.SymmetryZ)
             };
 
-            WeightFill.Apply(session, data, group, values, included, true, sourceSigns, _snapshot, blendMode, opacity);
+            WeightFill.Apply(session, data, group, values, included, ValueAt, true, sourceSigns, _snapshot, blendMode, opacity);
             session.MarkOverlayDirty();
         }
 

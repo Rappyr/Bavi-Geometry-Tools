@@ -9,7 +9,7 @@ namespace BaviGeometry.MeshEditor.Core
     ///
     /// | Choice | Across the plane | Along it | On the plane |
     /// |---|---|---|---|
-    /// | Soft | blended over the whole brush or proportional radius: a vertex near the plane barely moves toward or away from it | the brushes add both parts (up to 2× at the centre) | stays, nearly (and proportional's fixed fade) |
+    /// | Soft | blended over the whole brush or proportional radius: a vertex near the plane barely moves toward or away from it | averaged by weight, never more than the stronger part (CentreBlendRule.SoftShare; since 2026-11-29 for the brushes too, which added both parts until then, up to 2× at the centre) | stays, nearly (and proportional's fixed fade) |
     /// | NarrowBand | free beyond 2 cm (as drawn at the bind pose, the same for every mesh); blended to 0 inside it | never more than the stronger part | held; nothing crosses |
     /// | ClipAtPlane | free up to the plane, as Blender's edit-mode mirror with Clipping | the stronger part | held; nothing crosses |
     ///

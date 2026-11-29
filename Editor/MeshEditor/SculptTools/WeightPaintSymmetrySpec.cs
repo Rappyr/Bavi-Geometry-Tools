@@ -10,7 +10,6 @@ namespace BaviGeometry.MeshEditor.SculptTools
     {
         public int Axis;
         public SymmetryMap Map;
-        public SpatialSymmetryMap SpatialFallbackMap;
         public float SourceSign;
     }
 }

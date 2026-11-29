@@ -29,6 +29,13 @@ namespace BaviGeometry.MeshEditor.Core
     /// <summary>
     /// Builds vertex mirror pairs by strict 1:1 spatial matching on welded vertices.
     ///
+    /// EXACT MIRRORS ONLY since 2026-11-29 (<see cref="PerfectTwinShare"/>; the owner: "Loose pairing isn't
+    /// acceptable as that creates false positives"). The tolerance below is one millionth of each mesh's own size
+        /// for every map the session builds, so a twin is a vertex the mirror lands on exactly, up to a file's rounding
+    /// (the plane keeps its band of a quarter average edge; see Build).
+    /// Every other far-side vertex is measured at its own mirror image (MirrorImages). Until then the tolerance was
+    /// half an average edge.
+    ///
     /// Algorithm (Blender mirror-style, strict-bijection variant):
     ///   1. Classify each welded vertex positionally (Negative / Positive / Center).
     ///   2. Center vertices (|axis| &lt;= centerTol) map to themselves.
@@ -143,8 +150,8 @@ namespace BaviGeometry.MeshEditor.Core
         public int CoincidentCount { get; private set; }
 
         /// <summary>
-        /// The carry reach, in bind units: <see cref="CarryReachTolerances"/> pairing tolerances (two
-        /// average edges). The least reach a mirror image is given (MeshEditorSession.MirrorImagesFor),
+        /// The carry reach, in bind units: two average edges (<see cref="CarryReachTolerances"/> times half an average
+        /// edge, the pairs' tolerance until 2026-11-29; not the exact twins' tolerance). The least reach a mirror image is given (MeshEditorSession.MirrorImagesFor),
         /// and how far a mirror image's anchor counts as on its surface (<see cref="MirrorImages.SurfaceReach"/>).
         /// Until 2.0.76 it was also how far Mirror Match Nearest looked for an unpaired vertex's
         /// nearest vertex; that choice is gone, its table with it.
@@ -153,6 +160,47 @@ namespace BaviGeometry.MeshEditor.Core
 
         /// <summary>The carry reach in pairing tolerances.</summary>
         internal const float CarryReachTolerances = 4f;
+
+        /// <summary>
+        /// THE EXACT-MIRROR RULE (the owner, 2026-11-28 and 2026-11-29: "Loose pairing isn't acceptable as that creates
+        /// false positives"; Docs/52). A vertex has a twin only where its mirror image lands on a vertex of its mesh
+        /// exactly: within this share of the mesh's own size (its largest coordinate as the map reads it), which allows
+        /// for the rounding a file export leaves and nothing more. Measured on the base body, NEO Panda and three outfits
+        /// (Docs/52, section 4): well-made files mirror bit-exactly or within rounding, then nothing for two orders of
+        /// magnitude; this share sits in that empty band. A vertex with no twin is measured at its own mirror image by
+        /// every tool that reaches across the plane (MirrorImages), so the far side follows the mirrored brush in space.
+        /// Until 2026-11-29 a twin was anything within half an average edge (0.3 to 11 mm on real outfits), and the far
+        /// side copied a weight measured somewhere else.
+        /// </summary>
+        internal const float PerfectTwinShare = 1e-6f;
+
+        /// <summary>True when the pairs are exact mirrors only (every build the session makes); false for a test's fixed tolerance.</summary>
+        public bool PerfectTwins { get; private set; }
+
+        // Per mesh of the map (WeldedOwners; one entry with one mesh): the twin tolerance and the half width of the plane.
+        float[] _twinTolerance = { 0f };
+        float[] _centreTolerance = { 0f };
+        int[] _owners;
+
+        /// <summary>How far, in bind units, welded vertex <paramref name="w"/>'s twin may lie from its mirror image (the staleness check asks).</summary>
+        internal float TwinToleranceOf(int w) => _twinTolerance[OwnerSlot(w)];
+
+        /// <summary>How far, in bind units, welded vertex <paramref name="w"/> may lie from the plane and still be on it.</summary>
+        internal float CentreToleranceOf(int w) => _centreTolerance[OwnerSlot(w)];
+
+        int OwnerSlot(int w)
+        {
+            if (_owners == null || (uint)w >= (uint)_owners.Length) return 0;
+            int o = _owners[w];
+            return (uint)o < (uint)_twinTolerance.Length ? o : 0;
+        }
+
+        /// <summary>
+        /// Half an average edge, in bind units: the tolerance the pairs had until 2026-11-29. Kept for one question only,
+        /// Connected Only's "is this piece the mirror of that piece" (MirrorPieces): a piece's mirror images must land
+        /// that close to the other piece. It moves no weight.
+        /// </summary>
+        internal float PieceMatchTolerance { get; private set; }
 
         /// <summary>
         /// The carry with the pairs alone: a paired vertex takes its partner's weight, a centre
@@ -223,8 +271,11 @@ namespace BaviGeometry.MeshEditor.Core
         /// Build a symmetry map for <paramref name="axis"/>.
         /// </summary>
         /// <param name="tolerance">
-        /// Max distance between mirror(v) and its partner. Pass 0 (or &lt;=0) for auto
-        /// (0.5 × average edge length). Center half-width is derived from this.
+        /// Max distance between mirror(v) and its partner. Pass 0 (or &lt;=0), as every build the session makes does,
+        /// for exact mirrors only (<see cref="PerfectTwinShare"/> of each mesh's size; the plane's half width is half
+        /// that, so a vertex is on the plane only when its own mirror image lands on it). A positive value is a fixed
+        /// tolerance for tests that pin the pairing passes; the centre half-width is derived from it as before. With exact
+        /// twins the plane keeps its old half width (a quarter average edge): see the remark in the body.
         /// </param>
         public static SymmetryMap Build(EditableMeshData data, SymmetryAxis axis, float tolerance = 0f)
         {
@@ -245,16 +296,65 @@ namespace BaviGeometry.MeshEditor.Core
             int vertCount = data.Weld.WeldedCount;
 
             // -- Tolerances ---------------------------------------------------
-            float avgEdge = data.AverageEdgeLength > 0f ? data.AverageEdgeLength : 0.001f;
-            float tol = tolerance > 0f ? tolerance : avgEdge * 0.5f;
-            float centerTol = Mathf.Max(avgEdge * 0.25f, tol * 0.5f, 1e-5f);
-            float tolSq = tol * tol;
-
             // Hoisted once. `positions[w][axisIdx]` used to run Vector3's indexer — a switch on
             // the axis — inside three per-vertex loops. The axis is fixed for the whole build, so
             // the switch belongs out here. Same three floats, same comparisons.
             Vector3[] positions = data.WeldedPositions;
             int[] owners = data.WeldedOwners;
+            float avgEdge = data.AverageEdgeLength > 0f ? data.AverageEdgeLength : 0.001f;
+            float looseTol = avgEdge * 0.5f;   // the pairs' tolerance until 2026-11-29; now only the carry reach and the piece test
+            float tol, centerTol;
+            float[] tolSqOf, centreOf;
+            map.PerfectTwins = tolerance <= 0f;
+            if (map.PerfectTwins)
+            {
+                // Per mesh: one millionth of its own size (its largest coordinate here), so a mesh's scale and its edge
+                // lengths play no part.
+                //
+                // THE PLANE KEEPS ITS BAND (the cold review, 2026-11-29). A vertex within a quarter average edge of the
+                // plane is still labelled on it, as before: Side Lock X lets it move with either side, Center Line Narrow
+                // and Hard hold it on the plane, and the fills give it both bones, so a seam exported a little off the
+                // plane does not tear or turn jagged. It pairs with no other vertex: it is its own partner, and unless it
+                // lies on the plane itself its mirror part is measured at its own mirror image (MirrorImages' center-band
+                // links, since 2.0.73). A first version shrank the band to half the twin tolerance and lost all of that.
+                float band = Mathf.Max(avgEdge * 0.25f, looseTol * 0.5f, 1e-5f);
+                int ownerSlots = 1;
+                if (owners != null)
+                    for (int w = 0; w < vertCount; w++) if (owners[w] + 1 > ownerSlots) ownerSlots = owners[w] + 1;
+                var size = new float[ownerSlots];
+                for (int w = 0; w < vertCount; w++)
+                {
+                    Vector3 p = positions[w];
+                    int o = owners != null && owners[w] >= 0 ? owners[w] : 0;
+                    float m = Mathf.Max(Mathf.Abs(p.x), Mathf.Max(Mathf.Abs(p.y), Mathf.Abs(p.z)));
+                    if (m > size[o]) size[o] = m;
+                }
+                map._twinTolerance = new float[ownerSlots];
+                map._centreTolerance = new float[ownerSlots];
+                tolSqOf = new float[ownerSlots];
+                centreOf = map._centreTolerance;
+                tol = 0f;
+                for (int o = 0; o < ownerSlots; o++)
+                {
+                    float t = Mathf.Max(PerfectTwinShare * size[o], 1e-12f);
+                    map._twinTolerance[o] = t;
+                    map._centreTolerance[o] = Mathf.Max(band, 0.5f * t);
+                    tolSqOf[o] = t * t;
+                    if (t > tol) tol = t;
+                }
+                centerTol = Mathf.Max(band, 0.5f * tol);
+                map._owners = owners;
+            }
+            else
+            {
+                tol = tolerance;
+                centerTol = Mathf.Max(avgEdge * 0.25f, tol * 0.5f, 1e-5f);
+                map._twinTolerance = new[] { tol };
+                map._centreTolerance = new[] { centerTol };
+                tolSqOf = new[] { tol * tol };
+                centreOf = map._centreTolerance;
+            }
+            int[] tolOwners = map.PerfectTwins ? owners : null;   // which entry of tolSqOf / centreOf a vertex reads
             var qualities = new MirrorMatchQuality[vertCount];
             var sides = new VertexSide[vertCount];
             var pairs = new int[vertCount];
@@ -268,13 +368,14 @@ namespace BaviGeometry.MeshEditor.Core
             {
                 Vector3 p = positions[w];
                 float c = axisIdx == 0 ? p.x : axisIdx == 1 ? p.y : p.z;
-                if (c < -centerTol)
+                float centreTolOfW = centreOf[SlotOf(tolOwners, w, centreOf.Length)];
+                if (c < -centreTolOfW)
                 {
                     sides[w] = VertexSide.Negative;
                     qualities[w] = MirrorMatchQuality.Unmatched;
                     pairs[w] = -1;
                 }
-                else if (c > centerTol)
+                else if (c > centreTolOfW)
                 {
                     sides[w] = VertexSide.Positive;
                     qualities[w] = MirrorMatchQuality.Unmatched;
@@ -308,7 +409,16 @@ namespace BaviGeometry.MeshEditor.Core
             // not. A stale grid there would pair vertices against positions they have left, which
             // is the class of bug this release exists to remove. Two milliseconds is not worth
             // buying it back.
-            float cellSize = Mathf.Max(tol, 1e-5f);
+            // Exact mirrors: the largest mesh's tolerance (each vertex is held to its own mesh's below), never so small a
+            // cell that a coordinate's cell index leaves the int range.
+            float maxCoordinate = 0f;
+            if (map.PerfectTwins)
+                for (int w = 0; w < vertCount; w++)
+                {
+                    Vector3 p = positions[w];
+                    maxCoordinate = Mathf.Max(maxCoordinate, Mathf.Max(Mathf.Abs(p.x), Mathf.Max(Mathf.Abs(p.y), Mathf.Abs(p.z))));
+                }
+            float cellSize = Mathf.Max(tol, 1e-5f, maxCoordinate * 1e-8f);
             float invCell = 1f / cellSize;
             var cellKeys = new long[vertCount];
             for (int w = 0; w < vertCount; w++)
@@ -344,7 +454,7 @@ namespace BaviGeometry.MeshEditor.Core
                 Parallel.ForEach(Partitioner.Create(0, vertCount, chunk), range =>
                 {
                     for (int w = range.Item1; w < range.Item2; w++)
-                        best[w] = CandidateOf(w, axisIdx, sides, positions, in shared, invCell, tolSq, owners, out bestSq[w]);
+                        best[w] = CandidateOf(w, axisIdx, sides, positions, in shared, invCell, tolSqOf[SlotOf(tolOwners, w, tolSqOf.Length)], owners, out bestSq[w]);
                 });
                 MeshEditorCounters.ParallelPairingPasses++;
             }
@@ -362,7 +472,7 @@ namespace BaviGeometry.MeshEditor.Core
 
                     int cand = FindNearestOnOppositeSide(
                         mirrored, w, sides, positions,
-                        in grid, invCell, tolSq, out float candSq, owners);
+                        in grid, invCell, tolSqOf[SlotOf(tolOwners, w, tolSqOf.Length)], out float candSq, owners);
 
                     best[w] = cand;
                     bestSq[w] = candSq;
@@ -434,7 +544,9 @@ namespace BaviGeometry.MeshEditor.Core
             // Spatial the mirror images of the unpaired vertices (ImagesWithin). Before 2.0.76 an
             // unpaired vertex could also copy the nearest vertex at its mirror image within this
             // reach (Mirror Match Nearest); now the reach is only the images' floor and surface.
-            map.CarryReach = tol * CarryReachTolerances;
+            // Two average edges with exact twins too: the reach is about the mesh's density, not about pairing.
+            map.CarryReach = (map.PerfectTwins ? looseTol : tol) * CarryReachTolerances;
+            map.PieceMatchTolerance = map.PerfectTwins ? looseTol : tol;
 
             // -- Stats --------------------------------------------------------
             int unmatched = 0;
@@ -471,7 +583,8 @@ namespace BaviGeometry.MeshEditor.Core
             // on an automatic rebuild and to the Console when the user asked; the spatial
             // diagnostics overlay prints its own.
             map.BuildSummary =
-                $"[SymmetryMap {axis}] avgEdge={avgEdge:F5} tol={tol:F5} centerTol={centerTol:F5}\n" +
+                $"[SymmetryMap {axis}] avgEdge={avgEdge:F5} " +
+                (map.PerfectTwins ? $"exact mirrors only: tol={tol:G3} (largest mesh) centerTol={centerTol:G3}\n" : $"tol={tol:F5} centerTol={centerTol:F5}\n") +
                 $"  center={centerCount} position={posPairs * 2} unmatched={unmatched} maxDist={maxMatchDist:F5}\n" +
                 $"  verts={vertCount} time={map.BuildMilliseconds:F1}ms" +
                 $" (labels={map.LabelMilliseconds:F1} grid={map.GridMilliseconds:F1}" +
@@ -501,6 +614,14 @@ namespace BaviGeometry.MeshEditor.Core
         /// <see cref="ParallelCandidatesFrom"/>, so a small fixture is cut into many runs.
         /// </summary>
         internal static int ParallelChunkAtLeast = 512;
+
+        /// <summary>Which per-mesh tolerance vertex <paramref name="w"/> reads: its mesh's, or the only one.</summary>
+        static int SlotOf(int[] owners, int w, int slots)
+        {
+            if (owners == null) return 0;
+            int o = owners[w];
+            return (uint)o < (uint)slots ? o : 0;
+        }
 
         /// <summary>
         /// Pass 1 for one vertex: the body of the sequential loop in <see cref="Build"/>, word for

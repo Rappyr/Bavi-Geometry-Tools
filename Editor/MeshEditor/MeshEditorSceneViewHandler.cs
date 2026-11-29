@@ -175,6 +175,7 @@ namespace BaviGeometry.MeshEditor
             CancelSingleMeshWeightBrushes();
             _gradientFill.CancelDrag();
             _lineFill.CancelDrag();
+            SettleAddedGroups();
             _sculptDragging = false;
             if (_modal.Active) _modal.Cancel();
             // Clear proportional rebuild suspension if a selection drag was force-cancelled.
@@ -199,6 +200,7 @@ namespace BaviGeometry.MeshEditor
             _eraseBlendshapeBrush.CancelDrag();
             CancelSingleMeshWeightBrushes();
             _gradientFill.CancelDrag();
+            SettleAddedGroups();
             _sculptDragging = false;
             if (_modal.Active) _modal.Cancel();
             if (MeshEditorSession.IsActive)
@@ -222,6 +224,12 @@ namespace BaviGeometry.MeshEditor
             _wpSmoothAll.CancelDrag(session);
             _wpRestore.CancelDrag(session);
         }
+
+        /// <summary>
+        /// A single mesh's weight tool is running its press now: an undo step it records is the one its added groups go on
+        /// (MissingBoneGroups.StepRecorded), not one a window command records between a line's clicks.
+        /// </summary>
+        internal static bool InSingleMeshWeightTool { get; private set; }
 
         /// <summary>True from the first Scene view event of a session until its tools are released after it.</summary>
         static bool _toolsHoldSession;
@@ -732,6 +740,16 @@ namespace BaviGeometry.MeshEditor
             // Dispatch one gesture over owner-local weight payloads, sharing aggregate history.
             if (session.EditSet.Owners.Count > 1 && IsWeightPaintTool(session.ActiveTool)) DispatchOwnerWeights(session, sceneView, evt);
             else
+            {
+            // One mesh: the press that starts a weight tool adds its painted bone's missing partner group (MissingBoneGroups,
+            // 2026-11-29: one mesh never added it), before the tool records its undo step.
+            bool singleWeights = IsWeightPaintTool(session.ActiveTool);
+            if (singleWeights && evt.type == EventType.MouseDown && evt.button == 0 && !evt.alt
+                && !session.SculptBrush.IsAdjusting && !WeightToolOpen(session))
+                MissingBoneGroups.AddAtPress(session, -1);
+            InSingleMeshWeightTool = singleWeights;
+            try
+            {
             // The material limit reaches a single mesh's weight tools through this guard.
             using (session.GuardSingleMeshWeights(IsWeightPaintTool(session.ActiveTool) && SingleMeshWeightsMayChange(session, evt)))
             // Dispatch to active tool for input handling (Handles gizmos render on top)
@@ -791,6 +809,11 @@ namespace BaviGeometry.MeshEditor
                 case EditorTool.WeightFloodFill:
                     _floodFill.OnSceneGUI(session, sceneView, evt);
                     break;
+            }
+            }
+            finally { InSingleMeshWeightTool = false; }
+            // The stroke or fill over (or none started): the groups its press added and left empty go again.
+            if (singleWeights && MissingBoneGroups.Pending && !WeightToolOpen(session)) MissingBoneGroups.AfterStroke(session);
             }
 
             // Click-through: pick elements in transform modes when the gizmo did not take the press.

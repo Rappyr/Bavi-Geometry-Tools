@@ -23,6 +23,39 @@ namespace BaviGeometry.MeshEditor
             public int Generation;
             public string Description;
             public MeshEditSnapshot Snapshot;
+            // The bone groups Add Missing Bone Groups added in this step, or null (2026-11-29).
+            public AddedGroups Added;
+        }
+
+        /// <summary>
+        /// The bone groups a step added (MissingBoneGroups): the snapshots hold weights only, never which groups exist, so
+        /// without this Ctrl+Z left the added group behind, empty (the owner, 2026-11-29: "isn't recorded in Undo/Redo").
+        /// Applying an undo entry removes them after its weights; applying its redo entry adds them first.
+        /// </summary>
+        sealed class AddedGroups
+        {
+            public List<(int OwnerId, int BoneIndex)> Bones;
+            public bool AddOnApply;
+            public AddedGroups Reversed() => new AddedGroups { Bones = Bones, AddOnApply = !AddOnApply };
+        }
+
+        /// <summary>
+        /// The stroke that started after undo step <paramref name="since"/> added and kept these bone groups: the step its
+        /// tool recorded (<paramref name="step"/>; when not known, the first after <paramref name="since"/>) takes them,
+        /// so its Ctrl+Z removes them and its Ctrl+Y adds them again. Nothing when the stroke recorded no step.
+        /// </summary>
+        internal void NoteGroupsAddedByStep(long since, long step, List<(int OwnerId, int BoneIndex)> bones)
+        {
+            if (bones == null || bones.Count == 0) return;
+            for (int i = 0; i < _undoStack.Count; i++)
+            {
+                UndoEntry entry = _undoStack[i];
+                if (step != long.MinValue ? entry.Serial != step : entry.Serial <= since) continue;
+                if (entry.Added == null) entry.Added = new AddedGroups { Bones = new List<(int, int)>(bones), AddOnApply = false };
+                else entry.Added.Bones.AddRange(bones);
+                _undoStack[i] = entry;
+                return;
+            }
         }
 
         readonly List<UndoEntry> _undoStack = new List<UndoEntry>();
@@ -49,13 +82,16 @@ namespace BaviGeometry.MeshEditor
             // newest entry that holds them.
             MeshEditSnapshot snapshot = EditSet.CaptureSnapshot(includeWeights, NewestSnapshot(false), includeWeights ? NewestSnapshot(true) : null);
             ScheduleSettle();
+            long serial = MeshEditorHistoryCoordinator.RecordNewAction();
             _undoStack.Add(new UndoEntry
             {
-                Serial = MeshEditorHistoryCoordinator.RecordNewAction(),
+                Serial = serial,
                 Generation = MeshEditorHistoryCoordinator.CurrentGeneration,
                 Description = description,
                 Snapshot = snapshot
             });
+            // A weight tool's own step: the groups its press added go on it (MissingBoneGroups.StepRecorded).
+            if (_ownerWeightEvent || MeshEditorSceneViewHandler.InSingleMeshWeightTool) MissingBoneGroups.StepRecorded(this, serial);
             _redoStack.Clear();
             TrimHistoryToBudget();
         }
@@ -202,6 +238,7 @@ namespace BaviGeometry.MeshEditor
 
         public bool TryUndoLatestAction()
         {
+            SettleAddedGroupsFirst();
             long selectionSerial = Selection != null ? Selection.LatestUndoSerial : long.MinValue;
             long meshSerial = LatestUndoSerial;
             // Nothing left in this session's history: Ctrl+Z crosses the topology operation that
@@ -239,6 +276,7 @@ namespace BaviGeometry.MeshEditor
 
         public bool TryRedoLatestAction()
         {
+            SettleAddedGroupsFirst();
             long selectionSerial = Selection != null ? Selection.LatestRedoSerial : long.MinValue;
             long meshSerial = LatestRedoSerial;
             // Nothing left to redo here: Ctrl+Y resumes the session the last Ctrl+Z across an
@@ -272,6 +310,16 @@ namespace BaviGeometry.MeshEditor
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// Undo or Redo from the Shift+right-click menu or the window while a weight tool that added groups is open (a
+        /// Line Fill still placed): end the tool first, as Ctrl+Z in the Scene view does (its key cancels every drag), so
+        /// the groups settle onto their step before it is undone (the review, 2026-11-29).
+        /// </summary>
+        void SettleAddedGroupsFirst()
+        {
+            if (MissingBoneGroups.HasAdded) MeshEditorSceneViewHandler.CancelAllDrags();
         }
 
         /// <summary>
@@ -318,6 +366,10 @@ namespace BaviGeometry.MeshEditor
         {
             reverse = default;
             if (!EditSet.CanRestoreSnapshot(entry.Snapshot)) return false;
+            // A redo of a step that added groups: they come back first, at zero, so the reverse entry captured below holds
+            // them at zero (its undo then removes them again) and the restore below can write their weights.
+            if (entry.Added != null && entry.Added.AddOnApply)
+                foreach (var (ownerId, boneIndex) in entry.Added.Bones) MissingBoneGroups.AddAgain(this, ownerId, boneIndex);
             bool cursorChanged = entry.Snapshot.Cursors[FocusedOwnerId] != Cursor;
             EditSet.PrepareSnapshotRestore(entry.Snapshot);
             if (cursorChanged)
@@ -332,7 +384,8 @@ namespace BaviGeometry.MeshEditor
                 Description = reverseDescription,
                 // The entry being applied holds the other side of the same step: what that step did
                 // not change is shared with it.
-                Snapshot = EditSet.CaptureSnapshot(entry.Snapshot.IncludesWeights, entry.Snapshot, entry.Snapshot)
+                Snapshot = EditSet.CaptureSnapshot(entry.Snapshot.IncludesWeights, entry.Snapshot, entry.Snapshot),
+                Added = entry.Added?.Reversed()
             };
             ScheduleSettle();
             // The symmetry maps are deliberately not rebuilt here. RestoreSnapshot replaces the
@@ -342,6 +395,20 @@ namespace BaviGeometry.MeshEditor
             // rebuild at the moment something actually wants the pairing. Rebuilding three maps
             // here would charge every undo 150-250 ms whether or not anyone was mirroring.
             EditSet.RestoreSnapshot(entry.Snapshot);
+            // An undo of a step that added groups: they are back at zero now, and go. One added during the stroke (Average
+            // All, after the step's snapshot) has no entry in the snapshot, so nothing wrote it back: it did not exist before
+            // the step, so its weights go first (2026-11-29).
+            if (entry.Added != null && !entry.Added.AddOnApply)
+                foreach (var (ownerId, boneIndex) in entry.Added.Bones)
+                {
+                    if ((uint)ownerId >= (uint)EditSet.Owners.Count) continue;
+                    VertexGroupCollection groups = EditSet.Owners[ownerId].Groups;
+                    int index = groups.Groups.FindIndex(g => g.Type == VertexGroupType.Bone && g.BoneIndex == boneIndex);
+                    if (index < 0) continue;
+                    if (entry.Snapshot.IncludesWeights && !entry.Snapshot.GroupWeights.ContainsKey(new OwnerGroupReference(ownerId, boneIndex, Guid.Empty)))
+                        Array.Clear(groups.Groups[index].Weights, 0, groups.Groups[index].Weights.Length);
+                    groups.RemoveEmptyBoneGroup(index);
+                }
             Proportional.MarkDirty();
             MarkOverlayDirty();
             if (entry.Snapshot.IncludesWeights) SkinnedDisplay?.InvalidateBoneWeights();

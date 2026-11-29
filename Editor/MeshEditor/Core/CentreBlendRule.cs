@@ -4,8 +4,8 @@ namespace BaviGeometry.MeshEditor.Core
 {
     /// <summary>
     /// The arithmetic of <see cref="CentreBlend.NarrowBand"/> and <see cref="CentreBlend.ClipAtPlane"/>
-    /// (2.0.78), shared by the Grab stroke and the proportional transforms. Pure; Soft never comes here,
-    /// its tools keep their own arithmetic to the bit.
+    /// (2.0.78), shared by the Grab stroke and the proportional transforms. Pure. Soft has one rule here,
+    /// <see cref="SoftShare"/> (2026-11-29), the weighted average the proportional transforms always used.
     ///
     /// A vertex has up to four parts: its own (direct) and one mirrored part per live plane. Each part
     /// gets a VOTE. The strongest part votes 1. Another part's vote is 1 − (1 − fade)(1 − near): fade is
@@ -104,6 +104,26 @@ namespace BaviGeometry.MeshEditor.Core
             float sum = v0 + v1 + v2 + v3;
             direct = direct * v0 / sum;
             mirror = new Vector3(mirror.x * v1 / sum, mirror.y * v2 / sum, mirror.z * v3 / sum);
+        }
+
+        /// <summary>
+        /// SOFT, AVERAGED (the owner, 2026-11-29: "The brushes/radius must blend/average out correctly to avoid pulling
+        /// one side or the other"). Replace each weight w_i by w_i · w_i / Σw: the parts averaged by their own weights,
+        /// as proportional editing's averaged path has always combined them (DragCache.AccumulateAveraged). Across a
+        /// plane the direct and mirrored parts still cancel by w0 − w1, exactly as before; along it they no longer add
+        /// (w0 + w1, up to twice the drag on the center line) but average, (w0² + w1²) / (w0 + w1), never more than the
+        /// stronger part. A part alone keeps its weight to the bit. Continuous, and a vertex and its twin see the same
+        /// parts with the roles swapped, so their moves stay exact mirrors.
+        /// </summary>
+        internal static void SoftShare(ref float direct, ref Vector3 mirror)
+        {
+            float sum = direct + mirror.x + mirror.y + mirror.z;
+            if (!(sum > 0f)) return;
+            int parts = (direct > 0f ? 1 : 0) + (mirror.x > 0f ? 1 : 0) + (mirror.y > 0f ? 1 : 0) + (mirror.z > 0f ? 1 : 0);
+            if (parts < 2) return;
+            float inv = 1f / sum;
+            direct *= direct * inv;
+            mirror = new Vector3(mirror.x * mirror.x * inv, mirror.y * mirror.y * inv, mirror.z * mirror.z * inv);
         }
 
         // ── Held and not crossing ──

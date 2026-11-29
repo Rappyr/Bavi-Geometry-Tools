@@ -103,9 +103,9 @@ namespace BaviGeometry.MeshEditor
             {
                 if (MirrorMatch == MirrorMatch.Spatial)
                 {
-                    CountUnpairedFollow(axis, out int follow, out int still);
-                    text += $" Unpaired Points ▸ Follow Their Mirror Image: {N(follow)} follow their mirror image; {N(still)} have nothing of the other side "
-                          + $"within {MirrorMatchMenu.Centimetres(MirrorReach)} of it and stay still.";
+                    CountUnpairedFollow(axis, out int follow, out int ownFrame);
+                    text += $" Unpaired Points ▸ Follow Their Mirror Image: {N(follow)} follow their mirror image; for {N(ownFrame)} of them nothing of their mesh "
+                          + $"lies within {MirrorMatchMenu.Centimetres(MirrorReach)} of that image, so it is placed from the point itself (exact at rest).";
                 }
                 else text += " Unpaired Points ▸ Stay Still: a mirrored edit leaves them where they are.";
             }
@@ -113,17 +113,18 @@ namespace BaviGeometry.MeshEditor
         }
 
         /// <summary>
-        /// Of <paramref name="axis"/>'s unpaired points, how many follow their mirror image and how many have
-        /// no anchor within the reach and stay still (Unpaired Points ▸ Follow; both 0 under Stay Still). Read
-        /// by Check Symmetry and the asymmetry pill.
+        /// Of <paramref name="axis"/>'s unpaired points, how many follow their mirror image, and how many of those have
+        /// no vertex of their mesh within the reach of it and are placed through their own frame (Unpaired Points ▸
+        /// Follow; both 0 under Stay Still). Since 2026-11-29 none stays still under Follow. Read by Check Symmetry and
+        /// the asymmetry pill.
         /// </summary>
-        internal void CountUnpairedFollow(int axis, out int follow, out int still)
+        internal void CountUnpairedFollow(int axis, out int follow, out int ownFrame)
         {
-            follow = still = 0;
+            follow = ownFrame = 0;
             MirrorImages images = MirrorImagesFor(axis);
             if (images == null) return;
             follow = images.Count - images.CentreLinked;
-            still = images.Unlinked;
+            ownFrame = images.Unlinked;
         }
 
         /// <summary>

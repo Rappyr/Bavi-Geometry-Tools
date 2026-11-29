@@ -46,9 +46,21 @@ namespace BaviGeometry.MeshEditor.SculptTools
         public bool HasActivePoints => _state != State.Idle && _pts.Count > 0;
         public bool IsAdjustingRadius => _isAdjustingRadius;
 
+        // Several meshes: where the line's first point landed on the combined surface, in this mesh's space; it decides
+        // the painted side for every mesh (MeshEditorSession.TryFillPressLocal, 2026-11-29).
+        bool _hasFirstLocal;
+        Vector3 _firstLocal;
+
+        void NoteFirstPoint(MeshEditorSession session)
+        {
+            if (_pts.Count != 0) return;
+            _hasFirstLocal = session.TryFillPressLocal(out _firstLocal);
+        }
+
         public void CancelDrag()
         {
             _state = State.Idle;
+            _hasFirstLocal = false;
             _pts.Clear();
             _radii.Clear();
             _snapshot = null;
@@ -249,6 +261,7 @@ namespace BaviGeometry.MeshEditor.SculptTools
                     {
                         _pts.Clear();
                         _radii.Clear();
+                        NoteFirstPoint(session);
                         _pts.Add(evt.mousePosition);
                         _radii.Add(DefaultRadius);
                         _ctrlHeld = evt.control;
@@ -335,6 +348,7 @@ namespace BaviGeometry.MeshEditor.SculptTools
             {
                 if (evt.shift)
                 {
+                    NoteFirstPoint(session);
                     _pts.Add(evt.mousePosition);
                     _radii.Add(DefaultRadius);
                     if (_pts.Count >= 2)
@@ -360,6 +374,7 @@ namespace BaviGeometry.MeshEditor.SculptTools
                     // Re-capture ctrl from the current event so Ctrl held
                     // during tool-switch (Ctrl+7) doesn't bleed through
                     _ctrlHeld = evt.control;
+                    NoteFirstPoint(session);
                     _pts.Add(evt.mousePosition);
                     _radii.Add(DefaultRadius);
                     TakeSnapshotIfNeeded(session, group);
@@ -587,26 +602,34 @@ namespace BaviGeometry.MeshEditor.SculptTools
             var values = new float[weldedCount];
             var included = new bool[weldedCount];
 
+            // The line's value at a point where the mesh is drawn: every vertex, and a far-side vertex's mirror image.
+            float ValueAt(Vector3 world)
+                => EvaluateVertex(HandleUtility.WorldToGUIPoint(world), pts, radii, cumLen, total, pointCount, targetWeight);
+
             for (int w = 0; w < weldedCount; w++)
             {
-                Vector3 worldPos = GetProjectionWorldPosition(data, w, session.UseDisplayPositions);
-                Vector2 screenPos = HandleUtility.WorldToGUIPoint(worldPos);
-
-                float gradW = EvaluateVertex(screenPos, pts, radii, cumLen, total, pointCount, targetWeight);
+                float gradW = ValueAt(GetProjectionWorldPosition(data, w, session.UseDisplayPositions));
                 if (gradW < 1e-6f) continue;
 
                 included[w] = true;
                 values[w] = gradW;
             }
 
+            // One mesh: the side the line covers most. Several meshes: the side its first point landed on, the same for
+            // every mesh (each sees only its own vertices, so a mesh wholly on the far side took itself for the painted
+            // side and was filled as drawn, not as the mirror).
+            float SideOf(int axis, SymmetryMap map)
+                => _hasFirstLocal && Mathf.Abs(_firstLocal[axis]) > 1e-6f
+                    ? (_firstLocal[axis] >= 0f ? 1f : -1f)
+                    : WeightPaintSymmetryUtility.ResolveDominantSide(values, map);
             float[] sourceSigns =
             {
-                WeightPaintSymmetryUtility.ResolveDominantSide(values, session.SideLockX ? null : session.SymmetryX),
-                WeightPaintSymmetryUtility.ResolveDominantSide(values, session.SymmetryY),
-                WeightPaintSymmetryUtility.ResolveDominantSide(values, session.SymmetryZ)
+                SideOf(0, session.SideLockX ? null : session.SymmetryX),
+                SideOf(1, session.SymmetryY),
+                SideOf(2, session.SymmetryZ)
             };
 
-            WeightFill.Apply(session, data, group, values, included, false, sourceSigns, _snapshot, blendMode, opacity);
+            WeightFill.Apply(session, data, group, values, included, ValueAt, false, sourceSigns, _snapshot, blendMode, opacity);
 
             session.MarkOverlayDirty();
         }

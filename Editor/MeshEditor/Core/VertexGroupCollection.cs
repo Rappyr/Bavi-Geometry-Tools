@@ -155,15 +155,17 @@ namespace BaviGeometry.MeshEditor.Core
         /// <summary>
         /// Remove a bone group that carries no weight at all: one Add Missing Bone Groups added for a stroke that left it
         /// empty (MissingBoneGroups). A bone group with any weight is the skin's and is never removed here.
+        /// <paramref name="markUnsaved"/> off: the group is taken back at the end of the stroke that added it, which never
+        /// marked the mesh changed either, so a mesh the stroke never reached is not left marked (2026-11-29).
         /// </summary>
-        internal bool RemoveEmptyBoneGroup(int index)
+        internal bool RemoveEmptyBoneGroup(int index, bool markUnsaved = true)
         {
             if (index < 0 || index >= Groups.Count || Groups[index].Type != VertexGroupType.Bone) return false;
             foreach (float w in Groups[index].Weights) if (w > 0f) return false;
             VertexGroup painted = ActiveGroup;
             Groups.RemoveAt(index);
             KeepPainted(painted);
-            IsDirty = true;
+            if (markUnsaved) IsDirty = true;
             return true;
         }
 

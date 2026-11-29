@@ -48,6 +48,27 @@ namespace BaviGeometry.MeshEditor
 
         SymmetryMap MapFor(int axis) => axis == 0 ? SymmetryX : axis == 1 ? SymmetryY : axis == 2 ? SymmetryZ : null;
 
+        readonly MirrorPieces[] _mirrorPieces = new MirrorPieces[3];
+
+        /// <summary>
+        /// Connected Only with a mirror: which piece the mirror across <paramref name="axis"/> may move
+        /// from which (Core/MirrorPieces.cs: its own, or its exact mirror image). Null when the axis has
+        /// no carry map. Kept until the carry map or the pieces are other objects.
+        /// </summary>
+        internal MirrorPieces MirrorPiecesFor(int axis)
+        {
+            CarryMap map = CarryMapFor(axis);
+            if (map == null || (uint)axis > 2u) return null;
+            int[] piece = EditData.WeldedPiece;
+            // Exact twins only (2026-11-29): the image links that land within the old pairs' half edge count too.
+            SymmetryMap symmetry = MapFor(axis);
+            MirrorImages images = symmetry != null && symmetry.PerfectTwins ? MirrorImagesFor(axis) : null;
+            MirrorPieces table = _mirrorPieces[axis];
+            if (table == null || !table.IsFor(map, piece, images))
+                _mirrorPieces[axis] = table = MirrorPieces.Build(map, piece, images, EditData.WeldedPositions, symmetry != null ? symmetry.PieceMatchTolerance : 0f);
+            return table;
+        }
+
         // ── How far the mirror reaches an unpaired vertex (Docs/34, stage S2) ──
 
         public const string MirrorMatchPref = "BMeshEditor_MirrorMatch";
@@ -163,6 +184,16 @@ namespace BaviGeometry.MeshEditor
         internal MirrorImages MirrorImagesFor(int axis)
         {
             if (MirrorMatch != MirrorMatch.Spatial) return null;
+            return MirrorImageLinksFor(axis);
+        }
+
+        /// <summary>
+        /// The image links across <paramref name="axis"/>'s plane whatever Unpaired Points says, for what only PLACES a
+        /// point with them: the twin rule's stand-in for a point without a twin (TwinLimit), which must limit a posed
+        /// mesh's other leg under Stay Still too (the cold review, 2026-11-29). No weight is taken from them here.
+        /// </summary>
+        internal MirrorImages MirrorImageLinksFor(int axis)
+        {
             SymmetryMap map = MapFor(axis);
             if (map == null || !map.IsBuilt || EditData == null) return null;
             MirrorImages before = map.ImagesBuilt;
@@ -185,10 +216,99 @@ namespace BaviGeometry.MeshEditor
         internal void PlaceMirrorImages(MirrorImages links, Vector3[] bind, Vector3[] picture, ImagePlacement into)
         {
             if (links == null) { into.Clear(); return; }
+            _imageSkin.Read(this);
+            try { into.Place(links, bind, picture, ImageFrameSource(_imageSkin), ImageFastFrame(_imageSkin)); }
+            finally { _imageSkin.Release(); }
+        }
+
+        /// <summary>
+        /// <see cref="PlaceMirrorImages"/> for one ball, a Grab press: only the images that can lie within
+        /// <paramref name="reach"/> of <paramref name="centre"/> (ImagePlacement.PlaceNear), with the press's own skin.
+        /// Since 2026-11-29 most far-side vertices of a sloppy export have an image (exact twins only), so placing them
+        /// all at every press would cost a frame each for vertices nowhere near the brush.
+        /// </summary>
+        internal void PlaceMirrorImagesNear(MirrorImages links, Vector3[] bind, Vector3[] picture, ImagePlacement into,
+            Vector3 centre, float reach, PressSkin skin)
+        {
+            if (links == null) { into.Clear(); return; }
+            into.PlaceNear(links, bind, picture, ImageFrameSource(skin), centre, reach, skin.StretchBound(UnposedStretch()), ImageFastFrame(skin));
+        }
+
+        readonly PressSkin _imageSkin = new PressSkin();
+
+        /// <summary>
+        /// The frame that draws a welded vertex, for placing mirror images: the press skin's blend where the mesh is
+        /// posed (PressSkin.TryEditToWorld: the same frame <see cref="UsableEditToWorldOfSplit"/> gives, without its
+        /// general 4x4 path), the mesh's one frame asked once per mesh where it is not, and the session's rule
+        /// otherwise (an unusable frame, inside a mesh view). Placing an image of every far-side vertex the slow way
+        /// cost about 1 to 3 µs a frame.
+        /// </summary>
+        Func<int, Matrix4x4> ImageFrameSource(PressSkin skin)
+        {
             EditableMeshData data = EditData;
             bool reported = false;
-            into.Place(links, bind, picture, anchor =>
-                UsableEditToWorldOfSplit(data.Weld.WeldedToOriginal[anchor][0], ref reported, "Mirror image"));
+            var unposed = new System.Collections.Generic.Dictionary<int, Matrix4x4>();
+            return welded =>
+            {
+                int split = data.Weld.WeldedToOriginal[welded][0];
+                Matrix4x4 frame = default;
+                int mesh = -1;
+                if (skin != null && skin.TryEditToWorld(split, out frame, out mesh)) return frame;
+                if (mesh >= 0)
+                {
+                    if (!unposed.TryGetValue(mesh, out frame))
+                        unposed[mesh] = frame = UsableEditToWorldOfSplit(split, ref reported, "Mirror image");
+                    return frame;
+                }
+                return UsableEditToWorldOfSplit(split, ref reported, "Mirror image");
+            };
+        }
+
+        /// <summary>
+        /// The same frames as <see cref="ImageFrameSource"/>, readable on any thread (ImagePlacement places many images on
+        /// several threads): the press skin's blend for a posed mesh, and for a mesh that is not posed its one frame, asked
+        /// of the session here, on this thread, before any placement. False for the rest (an unusable frame, inside a mesh
+        /// view): the placement then asks <see cref="ImageFrameSource"/> on the main thread.
+        /// </summary>
+        ImagePlacement.FastFrame ImageFastFrame(PressSkin skin)
+        {
+            EditableMeshData data = EditData;
+            if (skin == null || data == null) return null;
+            int meshes = EditSet != null && EditSet.Owners.Count > 1 && data.OwnerSplitOffsets != null ? EditSet.Owners.Count : 1;
+            var unposed = new Matrix4x4[meshes];
+            var have = new bool[meshes];
+            bool reported = false;
+            int splits = data.Weld.OriginalToWelded.Length;
+            for (int o = 0; o < meshes; o++)
+            {
+                int split = meshes > 1 ? data.OwnerSplitOffsets[o] : 0;
+                if ((uint)split >= (uint)splits) continue;
+                if (skin.TryEditToWorld(split, out _, out int mesh) || mesh != o) continue;
+                Matrix4x4 frame = UsableEditToWorldOfSplit(split, ref reported, "Mirror image");
+                if (!SkinFrameGuard.IsInvertible(frame)) continue;   // the fallback's own case: leave it to the main thread
+                unposed[o] = frame;
+                have[o] = true;
+            }
+            int[][] toOriginal = data.Weld.WeldedToOriginal;
+            return (int welded, out Matrix4x4 f) =>
+            {
+                int split = toOriginal[welded][0];
+                if (skin.TryEditToWorld(split, out f, out int mesh)) return true;
+                if ((uint)mesh < (uint)have.Length && have[mesh]) { f = unposed[mesh]; return true; }
+                return false;
+            };
+        }
+
+        /// <summary>The largest stretch (Frobenius norm of the 3x3 part) of a mesh's frame where it is not posed: the edit frame, or each mesh's own with several.</summary>
+        float UnposedStretch()
+        {
+            float Frobenius(Matrix4x4 m) => Mathf.Sqrt(m.m00 * m.m00 + m.m01 * m.m01 + m.m02 * m.m02 + m.m10 * m.m10 + m.m11 * m.m11
+                                                       + m.m12 * m.m12 + m.m20 * m.m20 + m.m21 * m.m21 + m.m22 * m.m22);
+            float bound = EditData != null ? Frobenius(EditData.LocalToWorld) : 1f;
+            if (EditSet != null && EditSet.Owners.Count > 1)
+                foreach (MeshEditOwner owner in EditSet.Owners)
+                    if (owner?.LocalData != null) bound = Mathf.Max(bound, Frobenius(owner.LocalData.LocalToWorld * owner.EditToLocal));
+            return bound;
         }
 
         /// <summary>

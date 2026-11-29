@@ -82,11 +82,15 @@ namespace BaviGeometry.MeshEditor.SculptTools
         }
 
         /// <summary>
-        /// Capture the current unlocked-bone-group weights as the Restore-brush
+        /// Capture the current bone-group weights as the Restore-brush
         /// reference, keyed by group NAME. Name-keying is deliberate: bone groups
         /// are rebuilt as fresh VertexGroup instances by "Reset Bone Weights" and
         /// ReplaceVertexGroups, which would orphan reference keys and make the
         /// Restore brush silently no-op.
+        /// Locked groups too (2026-11-29; Restore still never writes a locked group): so a bone group missing from the
+        /// reference is one added after it (Add Missing Bone Groups), which had no weight then, and Restore takes it back
+        /// to zero (<see cref="WeightPaintBrushTool"/>). Until then such a group was skipped, and its weight, with
+        /// Auto-normalize on, kept the restored bones from coming back.
         /// </summary>
         internal static Dictionary<string, float[]> CaptureRestoreSnapshots(MeshEditorSession session)
         {
@@ -95,9 +99,10 @@ namespace BaviGeometry.MeshEditor.SculptTools
             {
                 foreach (var g in session.VertexGroups.Groups)
                 {
-                    if (g != null && g.Type == VertexGroupType.Bone && !g.IsLocked
-                        && !string.IsNullOrEmpty(g.Name))
-                        snapshots[g.Name] = (float[])g.Weights.Clone();
+                    if (g == null || g.Type != VertexGroupType.Bone || string.IsNullOrEmpty(g.Name)) continue;
+                    // Two bone groups of one name (an AAO-merged mesh): a locked one never takes the unlocked one's entry.
+                    if (g.IsLocked && snapshots.ContainsKey(g.Name)) continue;
+                    snapshots[g.Name] = (float[])g.Weights.Clone();
                 }
             }
             return snapshots;

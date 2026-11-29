@@ -38,6 +38,18 @@ namespace BaviGeometry.MeshEditor.Core
     /// was entered with, and a link across meshes could carry a stroke on one mesh to another drawn
     /// elsewhere (the double grab, page 21). "Opposite side or the plane": a mesh lying wholly on
     /// one side must never take weight from itself.
+    ///
+    /// EVERY FAR-SIDE VERTEX WITHOUT AN EXACT TWIN (2026-11-29). The pairs are exact mirrors only
+    /// (SymmetryMap.PerfectTwinShare), so on a fitted or sloppily exported outfit most vertices are
+    /// receivers here, not only the few the old half-edge pairing left over.
+    ///
+    /// NOTHING ACROSS THE PLANE: ITS OWN FRAME (the owner, 2026-11-29, "It follows"). An unpaired
+    /// vertex with no vertex of its mesh within the reach of its mirror image (a strap on one side,
+    /// an ID card, a thigh belt that is its own mesh) is linked to ITSELF: its image is placed
+    /// through its own frame (<see cref="IsSelf"/>), so it moves when the brush is pressed where its
+    /// mirror image lies. At the bind pose that is exactly its reflection; on a posed mesh it turns
+    /// with its own bones, which can put it off where the other side is drawn (the pose is the
+    /// user's to mirror). Until 2026-11-29 such a vertex took no mirror at all (2.0.25's rule).
     /// </summary>
     internal sealed class MirrorImages
     {
@@ -49,7 +61,7 @@ namespace BaviGeometry.MeshEditor.Core
 
         /// <summary>
         /// How far, in bind units, an image may lie from its anchor and still be ON the surface the
-        /// anchor is on: the carry reach, four pairing tolerances. Connected Only follows only those:
+        /// anchor is on: the carry reach, two average edges. Connected Only follows only those:
         /// an image floating clear of the other side is not connected to anything there.
         /// </summary>
         internal readonly float SurfaceReach;
@@ -63,8 +75,14 @@ namespace BaviGeometry.MeshEditor.Core
         /// <summary>Per welded vertex: its index in <see cref="Receivers"/>, or -1.</summary>
         internal readonly int[] LinkOf;
 
-        /// <summary>Unpaired vertices, not on the plane, with no anchor within the reach: nothing mirrors to them.</summary>
+        /// <summary>
+        /// Unpaired vertices, not on the plane, with no anchor within the reach. Since 2026-11-29 each is linked to
+        /// itself (<see cref="IsSelf"/>), so this counts those self links; nothing is left without a mirror.
+        /// </summary>
         internal readonly int Unlinked;
+
+        /// <summary>Is link <paramref name="link"/> a vertex's link to itself (no vertex of its mesh near its mirror image)?</summary>
+        internal bool IsSelf(int link) => Anchors[link] == Receivers[link];
 
         /// <summary>How many of <see cref="Receivers"/> are centre-band vertices off the plane (the rest are unpaired).</summary>
         internal readonly int CentreLinked;
@@ -147,6 +165,12 @@ namespace BaviGeometry.MeshEditor.Core
                 BuildTreesUpFront(bind, count, owners, sides, pairs, axis, trees);
 
             float reachSq = reach * reach;
+            // The receivers and their trees, in ascending vertex (TreeFor builds any tree not built up front, here,
+            // on this thread); then the queries, which only read the trees, on several threads when there are many
+            // (exact mirrors leave most far-side vertices of a sloppy export unpaired); then the links, in order.
+            var asking = new List<int>();
+            var askingTree = new List<KDTree>();
+            var askingCentre = new List<bool>();
             for (int w = 0; w < count; w++)
             {
                 VertexSide side = sides[w];
@@ -163,11 +187,31 @@ namespace BaviGeometry.MeshEditor.Core
                 else if (pairs[w] >= 0) continue;                // paired
                 else if (side == VertexSide.Center) continue;   // unpaired yet labelled centre: nothing to mirror to
                 else positive = side == VertexSide.Positive;
-                Vector3 image = bind[w];
+                asking.Add(w);
+                askingTree.Add(TreeFor(owners != null ? owners[w] : 0, positive, centre));
+                askingCentre.Add(centre);
+            }
+            var found = new int[asking.Count];
+            void Query(int i)
+            {
+                Vector3 image = bind[asking[i]];
                 image[axis] = -image[axis];
-                KDTree tree = TreeFor(owners != null ? owners[w] : 0, positive, centre);
-                int anchor = reach > 0f ? tree.FindNearest(image, reachSq, out _) : -1;
-                if (anchor < 0) { if (!centre) unlinked++; continue; }
+                found[i] = reach > 0f ? askingTree[i].FindNearest(image, reachSq, out _) : -1;
+            }
+            if (asking.Count >= ParallelTreeMembersFrom)
+                System.Threading.Tasks.Parallel.For(0, asking.Count, Query);
+            else
+                for (int i = 0; i < asking.Count; i++) Query(i);
+            for (int i = 0; i < asking.Count; i++)
+            {
+                int w = asking[i], anchor = found[i];
+                bool centre = askingCentre[i];
+                if (anchor < 0)
+                {
+                    if (centre) continue;   // a centre-band vertex with nothing across: it drives itself, as before
+                    anchor = w;             // nothing of its mesh across the plane: its own frame (the owner, 2026-11-29)
+                    unlinked++;
+                }
                 linkOf[w] = receivers.Count;
                 receivers.Add(w);
                 anchors.Add(anchor);
@@ -297,6 +341,6 @@ namespace BaviGeometry.MeshEditor.Core
 
         /// <summary>One line for the build summary and the run log.</summary>
         internal string Describe()
-            => $"  mirror images: linked={Count - CentreLinked} unlinked={Unlinked} center-band twins linked={CentreLinked} reach={Reach:F5} surface={SurfaceReach:F5} time={BuildMilliseconds:F1}ms";
+            => $"  mirror images: linked={Count - CentreLinked - Unlinked} through their own frame={Unlinked} center-band twins linked={CentreLinked} reach={Reach:F5} surface={SurfaceReach:F5} time={BuildMilliseconds:F1}ms";
     }
 }

@@ -17,6 +17,7 @@ every release (.github/workflows/checks.yml, release.yml). Exit code 0: all chec
 | Credits | Every part the DLL contains (THIRD-PARTY-NOTICES.md) named in the README's credits with its version; the notices beside the DLL the same as the source's; the licence the same in package.json, LICENSE.md and the README; Blender and the AI assistance credited |
 """
 import argparse
+import fnmatch
 import json
 import os
 import re
@@ -232,9 +233,151 @@ def check_dll_record(root):
     return problems
 
 
+PACKAGE_FILES = os.path.normpath(os.path.join(HERE, "..", "package-files.txt"))
+# A backstop under the patterns: these never ship, whatever a pattern says (pictures and videos belong to the website).
+NEVER_SHIP_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".webm", ".mov", ".zip", ".7z", ".unitypackage",
+                  ".pdb", ".lib", ".exp", ".ilk", ".ps1", ".bat", ".cmd", ".sh", ".yml", ".yaml"}
+LINK = re.compile(r"\]\(([^)\s]+)")
+
+
+def read_package_files(path=PACKAGE_FILES):
+    """The ship list: {top-level name: [patterns]} and the set of names kept in the repository only."""
+    ship, keep = {}, set()
+    with open(path, encoding="utf-8") as f:
+        for number, line in enumerate(f, 1):
+            parts = line.split("#", 1)[0].split()
+            if not parts:
+                continue
+            if parts[0] not in ("ship", "keep") or len(parts) < 2:
+                raise SystemExit(f"package-files.txt:{number}: expected 'ship <path> [patterns]' or 'keep <path>'")
+            name = parts[1].rstrip("/")
+            if parts[0] == "ship":
+                ship[name] = parts[2:]
+            else:
+                keep.add(name)
+    return ship, keep
+
+
+def shipped(rel, is_dir, ship):
+    """True when the ship list ships rel ('/' separators; not a .meta)."""
+    top, _, inner = rel.partition("/")
+    if top not in ship:
+        return False
+    if not inner:
+        return True
+    patterns = ship[top]
+    if not patterns:
+        return False
+    if is_dir:
+        return True  # a folder inside a shipped folder; its files are checked one by one
+    name = inner.rsplit("/", 1)[-1]
+    return any(fnmatch.fnmatchcase(inner if "/" in p else name, p) for p in patterns)
+
+
+def check_package(names, ship):
+    """names: every path of the package as it ships, '/' separators, folders ending in '/'."""
+    problems = []
+    for n in sorted(names):
+        rel = n.rstrip("/")
+        is_dir = n.endswith("/")
+        ext = os.path.splitext(rel[:-5] if rel.endswith(".meta") else rel)[1].lower()
+        if ext in NEVER_SHIP_EXT and not is_dir:
+            problems.append(f"{rel}: a {ext} file never ships (package-files.txt)")
+        if rel.endswith(".meta"):
+            base = rel[:-5]
+            if base not in names and base + "/" not in names:
+                problems.append(f"{rel}: a .meta without its file or folder")
+                continue
+            rel, is_dir = base, base + "/" in names
+        elif rel + ".meta" not in names:
+            problems.append(f"{rel}: no .meta (Unity would give it a new GUID on every install)")
+        if not shipped(rel, is_dir, ship):
+            problems.append(f"{n}: not on the ship list (.github/package-files.txt)")
+    return problems
+
+
+def check_links(root, names):
+    """A relative link in a shipped page must point to a file that ships (README's NativePlugins~ links did not)."""
+    problems = []
+    for n in sorted(names):
+        if not n.lower().endswith(".md"):
+            continue
+        text = read_text(os.path.join(root, n)) or ""
+        for m in LINK.finditer(text):
+            target = m.group(1).split("#", 1)[0]
+            if not target or re.match(r"(?i)^[a-z][a-z0-9+.\-]*:", target):
+                continue  # an anchor on the same page, or an address (https:, mailto:)
+            resolved = os.path.normpath(os.path.join(os.path.dirname(n), target)).replace(os.sep, "/")
+            if resolved not in names and resolved + "/" not in names:
+                line = text.count("\n", 0, m.start()) + 1
+                problems.append(f"{n}:{line}: links {target}, which is not in the package (link to GitHub instead)")
+    return problems
+
+
+def stage(root, dest=None):
+    """Checks what ships from root against the ship list; copies it to dest when given (Build Release's staging)."""
+    ship, keep = read_package_files()
+    problems, names = [], set()
+    for entry in sorted(os.listdir(root)):
+        base = entry[:-5] if entry.endswith(".meta") else entry
+        if base not in ship and base not in keep:
+            problems.append(f"{entry}: at the repository's root, but neither 'ship' nor 'keep' in .github/package-files.txt")
+    for top in ship:
+        full = os.path.join(root, top)
+        if not os.path.exists(full):
+            problems.append(f"{top}: on the ship list, but not in the repository")
+            continue
+        found = [top + ("/" if os.path.isdir(full) else "")]
+        if os.path.exists(full + ".meta"):
+            found.append(top + ".meta")
+        for d, dirs, files_ in os.walk(full):
+            for x in dirs:
+                found.append(os.path.relpath(os.path.join(d, x), root).replace(os.sep, "/") + "/")
+            for x in files_:
+                found.append(os.path.relpath(os.path.join(d, x), root).replace(os.sep, "/"))
+        names.update(found)
+    problems += check_package(names, ship) + check_links(root, names)
+    if problems or dest is None:
+        return problems, names
+    import shutil
+    if os.path.exists(dest) and os.listdir(dest):
+        return [f"{dest}: not empty"], names
+    for n in sorted(names):
+        target = os.path.join(dest, n.rstrip("/"))
+        if n.endswith("/"):
+            os.makedirs(target, exist_ok=True)
+        else:
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            shutil.copy2(os.path.join(root, n), target)
+    return [], names
+
+
+def archive_names(path, prefix="Packages/com.bavi.geometry/"):
+    """The paths inside a built VPM zip or .unitypackage, in check_package's form."""
+    if path.endswith(".unitypackage"):
+        import tarfile
+        names = set()
+        with tarfile.open(path, "r:gz") as tar:
+            members = {m.name for m in tar.getmembers()}
+            for m in tar.getmembers():
+                if m.name.endswith("/pathname"):
+                    guid = m.name.rsplit("/", 1)[0]
+                    p = tar.extractfile(m).read().decode("utf-8").splitlines()[0]
+                    p = p[len(prefix):] if p.startswith(prefix) else "(outside the package) " + p
+                    names.add(p if guid + "/asset" in members else p + "/")
+                    names.add(p + ".meta")
+        return names
+    import zipfile
+    with zipfile.ZipFile(path) as z:
+        return {n[2:] if n.startswith("./") else n for n in z.namelist()}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("root", nargs="?", default=DEFAULT_ROOT)
+    ap.add_argument("--stage", metavar="DEST", help="copy what ships (package-files.txt) to DEST, after checking it, and stop")
+    ap.add_argument("--check-archive", metavar="FILE", action="append", default=[],
+                    help="check a built VPM zip or .unitypackage against package-files.txt, and stop")
     ap.add_argument("--private-term", action="append", default=[])
     ap.add_argument("--source-hash", action="store_true", help="print the native source hash and the DLL's sha256, and stop")
     ap.add_argument("--new-dll", action="store_true", help="a DLL just built by Build DLL: not yet in the record, so not compared with it")
@@ -243,8 +386,20 @@ def main():
         print("source_sha256=" + native_source_hash(a.root))
         print("dll_sha256=" + sha256_file(os.path.join(a.root, DLL)))
         return 0
+    if a.stage or a.check_archive:
+        problems = []
+        if a.stage:
+            problems += stage(a.root, a.stage)[0]
+        ship, _ = read_package_files()
+        for f in a.check_archive:
+            problems += [f"{os.path.basename(f)}: {p}" for p in check_package(archive_names(f), ship)]
+        for p in problems:
+            print("  " + p)
+        print(f"Package: {len(problems)} problem(s)" if problems else "Package: only the files on the ship list.")
+        return 1 if problems else 0
     terms = list(a.private_term) + [t for t in os.environ.get("BAVI_PRIVATE_TERMS", "").splitlines()]
-    problems = check_files(a.root, terms) + check_credits(a.root) + ([] if a.new_dll else check_dll_record(a.root))
+    problems = (check_files(a.root, terms) + check_credits(a.root) + ([] if a.new_dll else check_dll_record(a.root))
+                + stage(a.root)[0])
     if problems:
         print(f"Release checks: {len(problems)} problem(s)")
         for p in problems:

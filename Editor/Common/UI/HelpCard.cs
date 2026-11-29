@@ -283,11 +283,11 @@ namespace BaviGeometry.Common
 
         // ── The documentation (the Guide review, 2026-11-20) ──
 
-        /// <summary>The button that opens a card's documentation page.</summary>
         /// <summary>The "?" card's button that starts the window's tutorial again (<see cref="Tutorial.Restart"/>).</summary>
         public static readonly GUIContent WalkContent = new GUIContent("Walk Me Through",
             "Start this window's step-by-step tutorial again: each step outlines the field it is about.");
 
+        /// <summary>The button that opens a card's documentation page.</summary>
         public static readonly GUIContent DocsContent = new GUIContent("Documentation…",
             "Opens the illustrated documentation page in your browser.");
 
@@ -297,10 +297,9 @@ namespace BaviGeometry.Common
             if (c == null || string.IsNullOrEmpty(c.DocPage)) return;
             var info = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(HelpCard).Assembly);
             PackageUrls urls = ReadPackageUrls(info?.resolvedPath);
-            string url = DocsUrl(c.DocPage, urls?.documentationUrl ?? info?.documentationUrl, urls?.changelogUrl, info?.resolvedPath,
-                Application.internetReachability == NetworkReachability.NotReachable);
+            string url = DocsUrl(c.DocPage, urls?.documentationUrl ?? info?.documentationUrl, urls?.changelogUrl);
             if (url != null) Application.OpenURL(url);
-            else Debug.Log("[Bavi-Geometry] The documentation page " + c.DocPage + " was not found.");
+            else Debug.Log("[Bavi-Geometry] The documentation website's address was not found in package.json.");
         }
 
         /// <summary>package.json's addresses, read from the file: Unity's PackageInfo left changelogUrl empty for a local package (2026-11-28).</summary>
@@ -327,23 +326,16 @@ namespace BaviGeometry.Common
         const string ChangelogFile = "CHANGELOG.md";
 
         /// <summary>
-        /// Where <paramref name="page"/> opens. Online, a documentation page (<c>Documentation~/x.md#part</c>) opens on the
+        /// Where <paramref name="page"/> opens. A documentation page (<c>Documentation~/x.md#part</c>) opens on the
         /// documentation website, <paramref name="documentationUrl"/> (package.json's, the site's root): <c>x.html#part</c>,
         /// the start page <c>index.html</c> (2026-11-28, the owner: a proper site instead of Markdown on GitHub, whose
         /// videos had to be uploaded to an issue). Any other file of the repository (<c>README.md#known-limits</c>) opens on
-        /// GitHub beside <paramref name="changelogUrl"/> (package.json's, <c>…/blob/main/CHANGELOG.md</c>). Offline, or
-        /// without those addresses, the copy installed with the package. Null when neither is there.
+        /// GitHub beside <paramref name="changelogUrl"/> (package.json's, <c>…/blob/main/CHANGELOG.md</c>). Never a local
+        /// file: the package download carries no documentation (the owner, 2026-11-28). Null without those addresses.
         /// </summary>
-        internal static string DocsUrl(string page, string documentationUrl, string changelogUrl, string packageRoot, bool offline)
+        internal static string DocsUrl(string page, string documentationUrl, string changelogUrl)
         {
             if (string.IsNullOrEmpty(page)) return null;
-            string local = null;
-            if (!string.IsNullOrEmpty(packageRoot))
-            {
-                string file = System.IO.Path.Combine(packageRoot, page.Split('#')[0]);
-                if (System.IO.File.Exists(file)) local = "file:///" + file.Replace('\\', '/');
-            }
-            if (offline && local != null) return local;
             int hash = page.IndexOf('#');
             string path = hash < 0 ? page : page.Substring(0, hash);
             string part = hash < 0 ? "" : page.Substring(hash);
@@ -356,7 +348,7 @@ namespace BaviGeometry.Common
             }
             if (!string.IsNullOrEmpty(changelogUrl) && changelogUrl.EndsWith(ChangelogFile, StringComparison.Ordinal))
                 return changelogUrl.Substring(0, changelogUrl.Length - ChangelogFile.Length) + page;
-            return local;
+            return null;
         }
 
         // ── The Guide ──

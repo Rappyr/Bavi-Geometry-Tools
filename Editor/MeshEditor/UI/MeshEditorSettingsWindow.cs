@@ -150,8 +150,8 @@ namespace BaviGeometry.MeshEditor.UI
             // ─── Add missing bone groups (2026-11-25, the owner's request; MissingBoneGroups) ───
             EditorGUI.BeginChangeCheck();
             bool addMissing = EditorGUILayout.Toggle(new GUIContent("Add missing bone groups",
-                "With several meshes, a Draw stroke adds the painted bone's group to a mesh that lacks it, if that mesh's skin " +
-                "lists the bone. Groups the stroke leaves empty are taken back. Needs the painted group synced by name."),
+                "Every weight tool adds the painted bone's group, and with Symmetry X its partner's, to a mesh that lacks it, if " +
+                "the mesh's skin lists the bone. Other meshes follow only with groups synced by name. Groups left empty are taken back."),
                 MissingBoneGroups.Enabled);
             if (EditorGUI.EndChangeCheck())
             {

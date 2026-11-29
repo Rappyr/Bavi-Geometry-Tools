@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using BaviGeometry.Common;
 using BaviGeometry.MeshEditor.Core;
+using UnityEngine;
 
 namespace BaviGeometry.MeshEditor.SculptTools
 {
@@ -65,9 +66,13 @@ namespace BaviGeometry.MeshEditor.SculptTools
         /// reaches) into <paramref name="group"/>, with every live mirror plane. <paramref name="sourceSigns"/> names, per
         /// axis, the side the fill is read from; the other side takes its mirror image. With
         /// <paramref name="allowZeroValues"/> off a value of 0 writes nothing (Line), on it writes 0 (Gradient).
+        /// <paramref name="valueAt"/> is the fill's value at any point where the mesh is drawn (world space), the rule
+        /// <paramref name="values"/> was measured with: a far-side vertex with no exact twin takes it at its own mirror
+        /// image (Unpaired Points ▸ Follow Their Mirror Image).
         /// </summary>
         internal static void Apply(MeshEditorSession session, EditableMeshData data, VertexGroup group, float[] values,
-            bool[] included, bool allowZeroValues, float[] sourceSigns, Snapshot snapshot, WeightBlendMode mode, float opacity)
+            bool[] included, System.Func<Vector3, float> valueAt, bool allowZeroValues, float[] sourceSigns, Snapshot snapshot,
+            WeightBlendMode mode, float opacity)
         {
             snapshot?.Restore();
             float[] groupSnapshot = snapshot?.Of(group);
@@ -92,8 +97,16 @@ namespace BaviGeometry.MeshEditor.SculptTools
                 float[] xMirrorSnapshot = xMirrorGroup == group ? groupSnapshot : snapshot?.Of(xMirrorGroup);
                 // Unpaired points follow their mirror image here as in a stroke, or stay still (Unpaired Points, 2.0.85).
                 if (MeshEditorSession.UseSpatialFillFallback)
-                    WeightPaintSymmetryUtility.ApplySpatiallyResampledDirectValues(values, included, allowZeroValues,
-                        data, group, groupSnapshot, xMirrorGroup, xMirrorSnapshot, specs, mode, opacity, writes);
+                {
+                    WeightPaintSymmetryUtility.ValueAtImage atImage = null;
+                    if (valueAt != null)
+                    {
+                        var place = new ImagePictures(session, data, specs);
+                        atImage = (w, image, crossed) => valueAt(place.Of(w, image, crossed));
+                    }
+                    WeightPaintSymmetryUtility.ApplyMirrorImageValues(values, included, allowZeroValues, data, atImage,
+                        group, groupSnapshot, xMirrorGroup, xMirrorSnapshot, specs, mode, opacity, writes);
+                }
                 else
                     WeightPaintSymmetryUtility.ApplySymmetricDirectValues(values, included, allowZeroValues,
                         group, groupSnapshot, xMirrorGroup, xMirrorSnapshot, specs, mode, opacity, writes);
@@ -103,6 +116,50 @@ namespace BaviGeometry.MeshEditor.SculptTools
             // never normalized, so a filled UpperLeg.L of 1 over Hips 1 left both at 1 and the skin got half of each).
             if (session.AutoNormalize && group.Type == VertexGroupType.Bone)
                 NormalizeBySide(session, group, xMirrorGroup, writes);
+        }
+
+        /// <summary>
+        /// WHERE A FILL MEASURES A MIRROR IMAGE (2026-11-29): the place, in the picture the fill measures every vertex in,
+        /// of a far-side vertex's bind position reflected across the planes it lies across. Unposed, the fill measures the
+        /// bind pose through the edit frame, so this is the edit frame applied to the reflection: the image exactly. Posed,
+        /// the image is drawn as the brushes draw it (Core/ImagePlacement.cs): through the frame of its anchor across that
+        /// plane (MirrorImages), or through its own frame when it has no anchor within the reach or lies across more than
+        /// one plane. The anchor only places the point; the value is the fill's own there, never the anchor's.
+        /// </summary>
+        sealed class ImagePictures
+        {
+            readonly MeshEditorSession _session;
+            readonly EditableMeshData _data;
+            readonly bool _posed;
+            readonly MirrorImages[] _links = new MirrorImages[3];
+            bool _reported;   // an unusable frame is reported once per fill write (SkinFrameGuard)
+
+            internal ImagePictures(MeshEditorSession session, EditableMeshData data, List<WeightPaintSymmetrySpec> specs)
+            {
+                _session = session;
+                _data = data;
+                // As the fills measure every vertex (GradientFillTool / LineFillTool.GetProjectionWorldPosition).
+                _posed = session.UseDisplayPositions && data.HasDisplayPositions && data.DisplayWeldedPositions != null;
+                if (_posed)
+                    foreach (WeightPaintSymmetrySpec spec in specs) _links[spec.Axis] = session.MirrorImagesFor(spec.Axis);
+            }
+
+            /// <summary>Where vertex <paramref name="w"/>'s mirror image <paramref name="image"/> (bind space) is measured; <paramref name="crossed"/> the planes it was reflected across, one bit per axis.</summary>
+            internal Vector3 Of(int w, Vector3 image, int crossed)
+            {
+                if (!_posed) return _data.LocalToWorld.MultiplyPoint3x4(image);
+                int anchor = w;
+                int axis = crossed == 1 ? 0 : crossed == 2 ? 1 : crossed == 4 ? 2 : -1;
+                MirrorImages links = axis >= 0 ? _links[axis] : null;
+                if (links != null && (uint)w < (uint)links.LinkOf.Length && links.LinkOf[w] >= 0)
+                {
+                    int a = links.Anchors[links.LinkOf[w]];
+                    if ((uint)a < (uint)_data.WeldedPositions.Length && (image - _data.WeldedPositions[a]).magnitude <= links.Reach)
+                        anchor = a;
+                }
+                Matrix4x4 frame = _session.UsableEditToWorldOfSplit(_data.Weld.WeldedToOriginal[anchor][0], ref _reported, "Mirror image");
+                return _data.DisplayWeldedPositions[anchor] + frame.MultiplyVector(image - _data.WeldedPositions[anchor]);
+            }
         }
 
         // A fill does not report lone weights it kept (the brush and Flood Fill do): nothing is noted for it.

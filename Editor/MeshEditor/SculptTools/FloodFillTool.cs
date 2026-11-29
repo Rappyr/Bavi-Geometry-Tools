@@ -82,6 +82,11 @@ namespace BaviGeometry.MeshEditor.SculptTools
         /// line (or Shift's whole mesh) took both bones everywhere and then the painted one only; a center bone there was
         /// filled twice; and Auto-normalize favored the painted bone on the mirror island too, so its partner bone came out
         /// lower (0.588 for 1 on a vertex that had 30% of it). Normalizing now touches only the vertices the fill wrote.
+        ///
+        /// The mirror island is the island at the clicked vertex's mirror image (<see cref="MirrorStart"/>, 2026-11-29),
+        /// across X, Y and Z alike: its exact twin's island, or, with no twin, the island of its mesh nearest to the
+        /// reflection of its bind position. Until then it was the twin's island only, and a click on a vertex with no twin
+        /// filled no mirror.
         /// </remarks>
         internal static void Fill(MeshEditorSession session, VertexGroup group, int startWelded, float hitSign,
             float targetWeight, WeightBlendMode blendMode, float opacity)
@@ -117,9 +122,14 @@ namespace BaviGeometry.MeshEditor.SculptTools
                     if (startWelded < 0) partnerRegion = region;
                     else
                     {
-                        int mirrorStart = xMap.GetMirror(startWelded);
+                        int mirrorStart = MirrorStart(session, data, xMap, startWelded);
                         if (mirrorStart >= 0)
-                            partnerRegion = mirrorStart == startWelded || region.Contains(mirrorStart) ? region : FloodFillBFS(mirrorStart, data);
+                        {
+                            HashSet<int> island = mirrorStart == startWelded || region.Contains(mirrorStart) ? region : FloodFillBFS(mirrorStart, data);
+                            // Only an island that mirrors the clicked one (the review, 2026-11-29: a pocket's mirror image
+                            // lies near the shirt, and the shirt's far half took the partner bone).
+                            if (ReferenceEquals(island, region) || IslandsMirror(region, island, xMap, data)) partnerRegion = island;
+                        }
                     }
                 }
             }
@@ -168,6 +178,46 @@ namespace BaviGeometry.MeshEditor.SculptTools
             session.MarkOverlayDirty();
         }
 
+        /// <summary>
+        /// Where the mirror island starts across <paramref name="map"/>'s plane: the clicked vertex's exact twin, or, when it
+        /// has none, the vertex of its own mesh nearest to its mirror image (its bind position reflected across the plane),
+        /// on the other side or on the plane, within the mirror reach the brushes give a mirror image (at least two average
+        /// edges). -1 when nothing of its mesh is there: no mirror island.
+        /// </summary>
+        /// <remarks>
+        /// WHY (2026-11-29). The twins are exact mirrors only (SymmetryMap.PerfectTwinShare), so on a sloppy export the
+        /// clicked vertex usually has none, and the mirror island, found from the twin until then, was silently not filled
+        /// (or, on an island across the line, its far side took the painted bone). This only chooses which island is the
+        /// mirror; every vertex of it takes the fill's own value, so no value is copied from a vertex found by nearness.
+        /// </remarks>
+        static int MirrorStart(MeshEditorSession session, EditableMeshData data, SymmetryMap map, int startWelded)
+        {
+            int twin = map.GetMirror(startWelded);
+            if (twin >= 0) return twin;
+            VertexSide[] sides = map.SideLabels;
+            if (sides == null || (uint)startWelded >= (uint)sides.Length) return -1;
+            VertexSide side = sides[startWelded];
+            if (side == VertexSide.Center) return startWelded;   // on the plane: its own mirror
+
+            int axis = (int)map.Axis;
+            Vector3 image = data.WeldedPositions[startWelded];
+            image[axis] = -image[axis];
+            int[] owners = data.WeldedOwners;
+            int owner = owners != null && (uint)startWelded < (uint)owners.Length ? owners[startWelded] : 0;
+            float reach = Mathf.Max(session.MirrorReachInBindUnits(), map.CarryReach);
+            float bestSq = reach * reach;
+            int best = -1;
+            int count = Mathf.Min(data.Weld.WeldedCount, sides.Length);
+            for (int w = 0; w < count; w++)
+            {
+                if (sides[w] == side) continue;   // the other side, or the plane
+                if (owners != null && (uint)w < (uint)owners.Length && owners[w] != owner) continue;
+                float sq = (data.WeldedPositions[w] - image).sqrMagnitude;
+                if (sq <= bestSq && (best < 0 || sq < bestSq)) { bestSq = sq; best = w; }
+            }
+            return best;
+        }
+
         static int FindNearestWelded(Vector3 localPoint, EditableMeshData data)
         {
             int best = -1;
@@ -182,6 +232,38 @@ namespace BaviGeometry.MeshEditor.SculptTools
                 }
             }
             return best;
+        }
+
+        /// <summary>
+        /// Is island <paramref name="b"/> the mirror of island <paramref name="a"/> across <paramref name="map"/>'s plane?
+        /// At least half of each island's points have a point of the other within half an average edge of their mirror
+        /// image (SymmetryMap.PieceMatchTolerance): the rule Connected Only uses for mirror pieces (MirrorPieces). It only
+        /// decides whether the island is filled; the values written are the fill's own. A pocket or a chain on one side
+        /// has no mirror island, so the surface it lies on is never taken for one (the cold review, 2026-11-29).
+        /// </summary>
+        static bool IslandsMirror(HashSet<int> a, HashSet<int> b, SymmetryMap map, EditableMeshData data)
+        {
+            if (a == null || b == null || a.Count == 0 || b.Count == 0) return false;
+            float tolerance = map.PieceMatchTolerance;
+            if (!(tolerance > 0f)) return false;
+            return LandShare(a, b, (int)map.Axis, tolerance, data) >= 0.5f && LandShare(b, a, (int)map.Axis, tolerance, data) >= 0.5f;
+        }
+
+        /// <summary>The share of <paramref name="from"/>'s points whose mirror image has a point of <paramref name="onto"/> within <paramref name="tolerance"/>.</summary>
+        static float LandShare(HashSet<int> from, HashSet<int> onto, int axis, float tolerance, EditableMeshData data)
+        {
+            Vector3[] p = data.WeldedPositions;
+            var tree = new KDTree();
+            tree.Build(p, new List<int>(onto));
+            float toleranceSq = tolerance * tolerance;
+            int landed = 0;
+            foreach (int w in from)
+            {
+                Vector3 image = p[w];
+                image[axis] = -image[axis];
+                if (tree.FindNearest(image, toleranceSq, out _) >= 0) landed++;
+            }
+            return (float)landed / from.Count;
         }
 
         static HashSet<int> FloodFillBFS(int start, EditableMeshData data)
@@ -220,11 +302,13 @@ namespace BaviGeometry.MeshEditor.SculptTools
                     : (session.SymmetryZEnabled ? session.SymmetryZ : null);
                 if (map == null || !map.IsBuilt) continue;
 
-                // -1 is the vertex having no mirror on this axis.
-                int mirrorStart = map.GetMirror(startWelded);
+                // -1 is nothing of the vertex's mesh at its mirror image on this axis.
+                int mirrorStart = MirrorStart(session, data, map, startWelded);
                 if (mirrorStart < 0 || mirrorStart == startWelded || region.Contains(mirrorStart)) continue;
+                HashSet<int> island = FloodFillBFS(mirrorStart, data);
+                if (!IslandsMirror(region, island, map, data)) continue;   // a one-sided island has no mirror island
 
-                foreach (int w in FloodFillBFS(mirrorStart, data))
+                foreach (int w in island)
                     if (writes.Own.Add(w))
                         group.SetWeight(w, WeightPaintBlendUtility.ComposeBrush(group.Weights[w], targetWeight, opacity, blendMode));
             }

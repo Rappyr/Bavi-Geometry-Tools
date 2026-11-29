@@ -43,5 +43,8 @@ namespace BaviGeometry.MeshEditor.SculptTools
 
         /// <summary>The stroke's affected set: welded index and composite weight, in the order written.</summary>
         internal void CopyAffected(List<int> welded, List<Vector3> compositeWeights) => _stroke.CopyAffected(welded, compositeWeights);
+
+        /// <summary>For tests: the press's raw parts before Center Line shares them (GrabStroke.CopyRawParts).</summary>
+        internal void CopyRawParts(List<int> welded, List<float> direct, List<Vector3> mirror) => _stroke.CopyRawParts(welded, direct, mirror);
     }
 }

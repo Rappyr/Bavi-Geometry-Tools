@@ -117,21 +117,52 @@ namespace BaviGeometry.MeshEditor.Rendering
                 if (carry == null || hitWelded + 1 >= carry.Offsets.Length) continue;
                 int start = carry.Offsets[hitWelded], end = carry.Offsets[hitWelded + 1];
                 int partner = -1;
+                bool reflectHit = false;
                 if (start < end) partner = carry.Receivers[start];
                 else
                 {
                     // Mirror Match Spatial (Docs/34): an unpaired hit drives nobody by the pairs, but
                     // the vertices whose mirror images it anchors lie where the mirrored part lands.
+                    // With exact twins only (2026-11-29) many hits anchor nobody, or only themselves (a
+                    // part with nothing across the plane): then the ring sits at the hit's own mirror
+                    // image, placed through its own frame (exact at rest), as the stroke measures it.
                     Core.MirrorImages images = session.MirrorImagesFor(axis);
                     if (images == null) continue;
                     images.ReceiversOf(hitWelded, _anchored);
-                    if (_anchored.Count == 0) continue;
-                    partner = _anchored[0];
+                    foreach (int r in _anchored) if (r != hitWelded) { partner = r; break; }
+                    reflectHit = partner < 0;
+                }
+                if (reflectHit)
+                {
+                    if (!OwnMirrorImage(session, hitWelded, axis, own ? picture.DisplayWeldedAt(hitWelded) : drawn[hitWelded], out Vector3 image)) continue;
+                    on[axis] = true;
+                    centres[axis] = image;
+                    continue;
                 }
                 if (partner == hitWelded || (uint)partner >= (uint)drawnCount) continue;   // on the plane
                 on[axis] = true;
                 centres[axis] = own ? picture.DisplayWeldedAt(partner) : drawn[partner];
             }
+        }
+
+        /// <summary>
+        /// Welded vertex <paramref name="w"/>'s mirror image across <paramref name="axis"/>'s plane, drawn through its own
+        /// frame from where it is drawn (<paramref name="at"/>): its bind position reflected, offset from it. False on
+        /// the plane. For the rings, where a vertex has no twin and anchors nobody.
+        /// </summary>
+        internal static bool OwnMirrorImage(MeshEditorSession session, int w, int axis, Vector3 at, out Vector3 image)
+        {
+            image = at;
+            Core.EditableMeshData data = session.EditData;
+            if (data == null || (uint)w >= (uint)data.WeldedPositions.Length) return false;
+            Vector3 bind = data.WeldedPositions[w];
+            if (bind[axis] == 0f) return false;
+            Vector3 reflected = bind;
+            reflected[axis] = -reflected[axis];
+            bool reported = false;
+            Matrix4x4 frame = session.UsableEditToWorldOfSplit(data.Weld.WeldedToOriginal[w][0], ref reported, "Mirror ring");
+            image = at + frame.MultiplyVector(reflected - bind);
+            return true;
         }
 
         static readonly System.Collections.Generic.List<int> _anchored = new System.Collections.Generic.List<int>();

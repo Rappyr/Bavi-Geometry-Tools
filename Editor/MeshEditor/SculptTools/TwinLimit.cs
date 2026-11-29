@@ -24,7 +24,8 @@ namespace BaviGeometry.MeshEditor.SculptTools
     /// | The edit frame's plane where there is nothing better: a mesh with no posed display (P off draws every point through that frame, where its mirror is exact), a mesh with no left and right bone groups (no bone is known to be a centre bone), a share whose bone has no centre with a bind pose, and the Y and Z mirrors | The same mirror the pose note measures with (MirrorFidelity) |
     /// | The mirror images of unpaired vertices (Mirror Match = Mirror Image) are limited the same way: an image drawn on the other leg pushes its receiver no harder than the image would be pushed at the mirror of the receiver | An image is drawn where its anchor is drawn; on legs that touch, the other leg's anchors are inside the brush, and their images would push your leg's unpaired points back from outside the brush |
     ///
-    /// Only the other leg is limited: your own leg follows the brush. Points with no twin are left alone.
+    /// Only the other leg is limited: your own leg follows the brush. Since 2026-11-29 (exact twins only) a point with no
+    /// twin is limited at its mirror image's anchor instead; a point with nothing of its mesh across the plane is left alone.
     /// </summary>
     internal sealed class TwinLimit
     {
@@ -41,6 +42,7 @@ namespace BaviGeometry.MeshEditor.SculptTools
         const sbyte NotRead = 0, Left = 1, Right = 2, Neither = 3;
 
         SymmetryMap[] _maps;
+        readonly MirrorImages[] _images = new MirrorImages[3];
         Vector3[] _drawn;
         Vector3 _grab;
         float _reach, _inverseReach, _slack, _easeFrom = 1f;
@@ -106,6 +108,7 @@ namespace BaviGeometry.MeshEditor.SculptTools
             _slack = 4e-6f * (grabWorldPos.magnitude + reach);
             _session = session;
             _skin = skin;
+            for (int k = 0; k < 3; k++) _images[k] = maps[k] != null && maps[k].PerfectTwins ? session.MirrorImageLinksFor(k) : null;
 
             if (maps[0] != null) ReadMeshes(session, data);
             _clickLeg = LegOf(grabWelded);
@@ -134,6 +137,8 @@ namespace BaviGeometry.MeshEditor.SculptTools
         internal void Release()
         {
             _maps = null;
+            _standInReported = false;
+            _images[0] = _images[1] = _images[2] = null;
             _drawn = null;
             _session = null;
             _skin = null;
@@ -154,12 +159,32 @@ namespace BaviGeometry.MeshEditor.SculptTools
                     SymmetryMap map = _maps[k];
                     if (map == null || (uint)w >= (uint)map.MirrorPairs.Length) continue;
                     int twin = map.MirrorPairs[w];
-                    if (twin < 0 || twin == w || (uint)twin >= (uint)_drawn.Length) continue;
+                    if (twin == w) continue;
+                    if (twin < 0)
+                    {
+                        // Exact twins only (2026-11-29): a point with none is limited at where a mirrored pose would
+                        // draw it: its own mirror image, placed through its image's anchor on the clicked side as the
+                        // stroke places images, mirrored back across the anchor's center bone. Where the two sides are
+                        // drawn as mirrors that is the point itself, so nothing changes, as for a twin.
+                        if (!OnOtherLeg(map, k, w) || !StandInImage(k, w, out Vector3 at)) continue;
+                        weight = LimitedAt(at, direct.DistanceWorld[i], weight);
+                        continue;
+                    }
+                    if ((uint)twin >= (uint)_drawn.Length) continue;
                     if (!OnOtherLeg(map, k, w)) continue;
                     weight = Limited(k, twin, direct.DistanceWorld[i], weight);
                 }
                 direct.Weight[i] = weight;
             }
+        }
+
+        /// <summary>The anchor of <paramref name="w"/>'s mirror image across axis <paramref name="k"/>, or -1 (no link, or a self link).</summary>
+        int AnchorOf(int k, int w)
+        {
+            MirrorImages images = _images[k];
+            if (images == null || (uint)w >= (uint)images.LinkOf.Length) return -1;
+            int link = images.LinkOf[w];
+            return link >= 0 ? images.Anchors[link] : -1;
         }
 
         /// <summary>
@@ -188,7 +213,42 @@ namespace BaviGeometry.MeshEditor.SculptTools
         float Limited(int axis, int twin, float distance, float weight)
         {
             if (!(weight > 0f)) return weight;   // nothing to take away, so no image to place
-            Vector3 image = axis == 0 ? ImageAcrossX(twin) : _sceneMirror[axis].MultiplyPoint3x4(_drawn[twin]);
+            Vector3 image = axis == 0 ? ImageAcrossX(twin, _drawn[twin]) : _sceneMirror[axis].MultiplyPoint3x4(_drawn[twin]);
+            return LimitedAt(image, distance, weight);
+        }
+
+        /// <summary>
+        /// Point <paramref name="w"/> without a twin (exact twins only, 2026-11-29): where a mirrored pose would draw it.
+        /// Its mirror image is placed through its image's anchor on the clicked side, as ImagePlacement places it
+        /// (picture[anchor] + frame(anchor) · (reflect(bind w) − bind[anchor])), then mirrored back as a twin's image is,
+        /// across the anchor's center bone. False when it has no anchor across the plane (a self link): left alone.
+        /// </summary>
+        bool StandInImage(int axis, int w, out Vector3 at)
+        {
+            at = default;
+            int a = AnchorOf(axis, w);
+            if (a < 0 || a == w || (uint)a >= (uint)_drawn.Length || _session?.EditData == null) return false;
+            EditableMeshData data = _session.EditData;
+            Vector3[] bind = data.WeldedPositions;
+            if ((uint)w >= (uint)bind.Length || (uint)a >= (uint)bind.Length) return false;
+            Vector3 offset = bind[w];
+            offset[axis] = -offset[axis];
+            offset -= bind[a];
+            int split = data.Weld.WeldedToOriginal[a][0];
+            Matrix4x4 frame;
+            if (_skin == null || !_skin.TryEditToWorld(split, out frame, out _))
+                frame = _session.UsableEditToWorldOfSplit(split, ref _standInReported, "Mirror image");
+            Vector3 placed = _drawn[a] + frame.MultiplyVector(offset);
+            at = axis == 0 ? ImageAcrossX(a, placed) : _sceneMirror[axis].MultiplyPoint3x4(placed);
+            return true;
+        }
+
+        bool _standInReported;
+
+        /// <summary>The weight of a point reached at <paramref name="distance"/>, no more than the push at <paramref name="image"/>.</summary>
+        float LimitedAt(Vector3 image, float distance, float weight)
+        {
+            if (!(weight > 0f)) return weight;
             float atImage = Vector3.Distance(image, _grab) - _slack;
             if (atImage <= distance) return weight;
             float limit = Footprint.WeightAt(atImage, _reach, _inverseReach, _falloff, _easeFrom, _soft, out float f) ? f : 0f;
@@ -311,10 +371,9 @@ namespace BaviGeometry.MeshEditor.SculptTools
         // the twin's place in mesh space (a preview included: p = A^-1 drawn). Where every share has the same
         // centre bone (one bone, or a thigh and the hips), M = W_c A and the image is W_c drawn: one product.
 
-        Vector3 ImageAcrossX(int twin)
+        Vector3 ImageAcrossX(int twin, Vector3 drawn)
         {
             MeshRead mesh = MeshOf(twin, out int owner);
-            Vector3 drawn = _drawn[twin];
             // With no left and right bone groups no bone is known to be a centre bone: the edit frame's plane.
             if (mesh == null || mesh.Left == null || _skin == null || _firstSplit == null || (uint)twin >= (uint)_firstSplit.Length
                 || !_skin.TrySkinOf(_firstSplit[twin], out BoneWeight bw, out Matrix4x4[] frames))
